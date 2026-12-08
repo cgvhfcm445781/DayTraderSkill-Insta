@@ -67,6 +67,13 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_usd": 4000,
     "min_order_usd": 5, "max_loss_per_trade_usd": 50, "max_daily_loss_usd": 150, "max_trades_per_day": 3,
@@ -229,7 +236,9 @@ def window_check(now_et, c):
     if t < OPEN or now_et.time() >= close:
         return ["window: the market is closed (%s New York; the session is %s to %s)"
                 % (stamp, OPEN.strftime("%H:%M"), close.strftime("%H:%M"))], warns
-    if close == EARLY and after is not None:
+    if MARKET == "jp" and _market.in_lunch(now_et.time()):
+        return ["window: the TSE is on its lunch break (11:30 to 12:30 Tokyo; it is %s)" % t.strftime("%H:%M")], warns
+    if close == EARLY and after is not None and MARKET != "jp":
         after = _shift(after, 3)
         warns.append("early close at 1:00 p.m. today (%s): no new entries after %s"
                      % (NYSE_EARLY_CLOSE[d.isoformat()], after.strftime("%H:%M")))
@@ -479,6 +488,12 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                                "(\"allow_options\": false)" % sym)
             else:
                 warns.append("option order: options can lose 100%% of what you pay")
+        elif MARKET == "jp" and sym:
+            if not _market.is_jp_code(sym):
+                reasons.append("asset: %s is not a TSE stock code (4 characters, like 7203 or 130A)" % sym)
+            elif _f(qty) is not None and int(round(_f(qty))) % _market.LOT:
+                reasons.append("format: TSE shares trade in lots of %d; qty %s is not a whole lot"
+                               % (_market.LOT, qty))
         elif sym and ("/" in sym or not TICKER.match(sym)):
             reasons.append("asset: %s does not look like a US stock or ETF ticker; "
                            "this pack trades stocks and ETFs only" % sym)
@@ -813,6 +828,10 @@ def main(argv=None):
         return 1
     print(json.dumps(res, indent=2) if a.json else report(res))
     return 1 if res["block"] else 0
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":

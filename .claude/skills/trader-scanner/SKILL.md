@@ -12,6 +12,8 @@ description: >-
   "what is breaking out", "opening range breakouts", "scan for bull flags",
   "oversold stocks", "pre-market scan", "build my watchlist", "what should I
   look at today", or at the start of a trading day before /trader-news.
+  Also Japanese stocks on the Tokyo Stock Exchange (TSE, codes like 7203) when
+  trader/config.json says "market": "jp" (日本株).
 argument-hint: "[universe | daily | orb] [--at HH:MM]"
 ---
 
@@ -190,6 +192,34 @@ oversold bounce).
 
 It never places, sizes or checks an order, never says which stock to buy,
 never calls data real time, and never promises that a setup works.
+
+## Japanese stocks (TSE)
+
+This pack also runs on the Tokyo Stock Exchange. It switches when
+`trader/config.json` has `"market": "jp"` (or the environment variable
+`TRADER_MARKET=jp`). The switch lives in `../trader-market/market.py`; every
+tool reads it, so set it once. In TSE mode:
+
+- Symbols are TSE codes: `7203`, `9984`, `130A` (`7203.T` is accepted too).
+- Times are Tokyo (JST). The session is 9:00-11:30 and 12:30-15:30, with
+  continuous trading to 15:25. No half days. The TSE holidays for 2026 and
+  2027 are built in.
+- Prices are yen. Shares trade in lots of 100. The config's `*_usd` keys
+  hold yen amounts in TSE mode.
+- The defaults become: no entries before 09:15 or after 15:00, flat by 15:20.
+- Yahoo's free TSE bars usually miss the 9:00 opening auction and the 15:30
+  closing auction, and they skip a few quiet bars. The tools allow for that:
+  they say so in their output. Tell the person to check the opening-range
+  high against their broker's chart.
+- Talk to the person in Japanese if they write in Japanese.
+- `scan.py universe` downloads JPX's listed-company list (data_j.xlsx) and
+  keeps Prime, Standard and Growth domestic stocks (about 3,700).
+  `--topix500` keeps the 501 TOPIX 500 stocks (a good first universe: they
+  trade enough for day trading). `--segments prime` keeps Prime only. The
+  universe file is `CODE|Name|segment|TOPIX size`, and hits carry the name.
+- Liquidity floors default to ¥100 and 300,000 shares a day (daily).
+- The opening range is 9:00 to 9:15. Bars of the lunch break, the 11:30
+  morning-close print and the closing auction are not bars.
 
 ## Safety
 

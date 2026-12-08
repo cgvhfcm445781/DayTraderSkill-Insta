@@ -10,6 +10,8 @@ description: >-
   the user says "any news on TSLA", "why is this moving", "what's the news on
   my watchlist", "morning briefing", "pre-market news", "monitor the news",
   "did anything break", "check the 8-Ks", or after /trader-scanner finds setups.
+  Also Japanese stocks on the Tokyo Stock Exchange (TSE, codes like 7203) when
+  trader/config.json says "market": "jp" (日本株).
 argument-hint: "[tickers]"
 ---
 
@@ -96,6 +98,29 @@ ticker has no news, say so rather than padding the brief.
   headline.
 - Never hammers a server: one request per feed per ticker, a pause between
   calls, and SEC's 10 requests a second limit stays far away.
+
+## Japanese stocks (TSE)
+
+This pack also runs on the Tokyo Stock Exchange. It switches when
+`trader/config.json` has `"market": "jp"` (or the environment variable
+`TRADER_MARKET=jp`). The switch lives in `../trader-market/market.py`; every
+tool reads it, so set it once. In TSE mode:
+
+- Symbols are TSE codes: `7203`, `9984`, `130A` (`7203.T` is accepted too).
+- Times are Tokyo (JST). The session is 9:00-11:30 and 12:30-15:30, with
+  continuous trading to 15:25. No half days. The TSE holidays for 2026 and
+  2027 are built in.
+- Prices are yen. Shares trade in lots of 100. The config's `*_usd` keys
+  hold yen amounts in TSE mode.
+- The defaults become: no entries before 09:15 or after 15:00, flat by 15:20.
+- Yahoo's free TSE bars usually miss the 9:00 opening auction and the 15:30
+  closing auction, and they skip a few quiet bars. The tools allow for that:
+  they say so in their output. Tell the person to check the opening-range
+  high against their broker's chart.
+- Talk to the person in Japanese if they write in Japanese.
+- Yahoo headlines only: the SEC is skipped (TSE companies file with EDINET
+  and TDnet, which this tool does not read). Headlines for Japanese stocks
+  on Yahoo's English feed are thin; say so.
 
 ## Safety
 

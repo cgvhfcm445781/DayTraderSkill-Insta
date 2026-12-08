@@ -50,6 +50,13 @@ import urllib.error
 import urllib.request
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 BACKOFF = 5.0
 HOSTS = ("query2", "query1")
@@ -216,6 +223,23 @@ def money(x):
     return "$%s" % format(D(x).quantize(CENT), ",f")
 
 
+TOPIX500 = False   # TSE: the plan's stock trades on the finer TOPIX 500 tick table (set by build_plan)
+
+
+def stop_price(raw):
+    """A long's stop: down to the cent, or on the TSE down to the stock's price tick."""
+    if MARKET == "jp":
+        return D(_market.floor_tick(float(D(raw)), TOPIX500)).quantize(CENT)
+    return floor_cents(raw)
+
+
+def target_price(raw):
+    """The target: to the nearest cent, or on the TSE to the nearest price tick."""
+    if MARKET == "jp":
+        return D(_market.round_tick(float(D(raw)), TOPIX500)).quantize(CENT)
+    return cents(raw)
+
+
 def num(x):
     """1, 1.5, 2.25: a Decimal without trailing zeros."""
     s = format(D(x).normalize(), "f")
@@ -302,7 +326,7 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
             num(a.quantize(Decimal("0.0001"))), atr_bars, " (fewer than 14 so far)" if atr_bars < ATR_BARS else "")
     else:
         raise PlanError("unknown stop rule %r" % stop_rule)
-    stop = floor_cents(raw)
+    stop = stop_price(raw)
     if stop != D(raw):
         detail = (detail + ", rounded down" if detail else "$%s rounded down" % num(raw))
     if stop >= e:
@@ -317,10 +341,10 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
                         "survive the spread, normal wiggle would stop you out. Widen it."
                         % (money(risk), money(floor_risk.quantize(CENT, rounding=ROUND_HALF_UP)), money(e)))
     if target_rule == "r":
-        target = cents(e + target_param * risk)
+        target = target_price(e + target_param * risk)
         t_label = r_label(target_param)
     else:
-        target = cents(target_param)
+        target = target_price(target_param) if MARKET == "jp" else cents(target_param)
         t_label = None
     if target <= e:
         raise PlanError("the target %s is at or below the entry %s: a long's target goes above it"
@@ -391,7 +415,7 @@ def read_text(path):
 
 
 def load_chart(sym, interval, day, offline=None):
-    ysym = sym.upper().replace(".", "-")
+    ysym = _market.jp_yahoo(sym) if MARKET == "jp" else sym.upper().replace(".", "-")
     if offline:
         path = offline
         if os.path.isdir(offline):
@@ -459,7 +483,13 @@ def session_bars(chart, day, interval, upto_slot=None, now_utc=None):
             continue
         if local and et + datetime.timedelta(seconds=step) > local:
             continue
-        slot = int((et - open_dt).total_seconds()) // step
+        if MARKET == "jp":
+            grid = {m: i for i, m in enumerate(_market.grid_minutes(step // 60))}
+            slot = grid.get(et.hour * 60 + et.minute)
+            if slot is None:
+                continue   # the 11:30 morning-close print and the closing auction
+        else:
+            slot = int((et - open_dt).total_seconds()) // step
         if upto_slot is not None and slot > upto_slot:
             continue
         out[slot] = b
@@ -563,7 +593,11 @@ def gather(a):
 
 
 def build_plan(a, now_utc):
+    global TOPIX500
     info = gather(a)
+    if MARKET == "jp":
+        info["symbol"] = _market.jp_code(info["symbol"])
+        TOPIX500 = info["symbol"] in _market.topix500_codes()
     cfg = read_config(a.config)
     stop_text = a.stop
     if not stop_text:
@@ -605,6 +639,9 @@ def build_plan(a, now_utc):
             "target": float(c["target"]), "target_r": float(c["target_r"]), "target_label": c["target_label"],
             "risk_per_share": float(c["risk"]), "reward_risk": float(c["reward_risk"]), "flat_by": flat_by,
             "stop_detail": c["stop_detail"], "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": NOTE}
+    if MARKET == "jp":
+        plan["stop_detail"] = _market.localize(plan["stop_detail"])
+        plan["market"] = "jp"
     if atr is not None:
         plan["atr"] = round(atr, 4)
         plan["atr_bars"] = atr_n
@@ -729,6 +766,10 @@ def main(argv=None):
     except PlanError as e:
         print("exit.py: %s" % e, file=sys.stderr)
         return 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":

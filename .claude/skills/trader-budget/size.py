@@ -58,6 +58,13 @@ import math
 import os
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 # v2 defaults: the contract's config.example.json. Missing keys fall back to these.
 DEFAULTS = {
     "budget": None,
@@ -277,7 +284,10 @@ def shares_for(usd, per_share):
     u, p = int(round(float(usd) * 100)), int(round(float(per_share) * 100))
     if p <= 0 or u <= 0:
         return 0
-    return u // p
+    n = u // p
+    if MARKET == "jp":
+        n -= n % _market.LOT   # TSE: lots of 100 shares
+    return n
 
 
 def _price(x):
@@ -388,10 +398,18 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     loss = round(qty * risk_c / 100.0, 2)
     refusal = None
     if qty == 0:
-        if bound[0] == "max loss":
+        if bound[0] == "max loss" and MARKET == "jp":
+            refusal = ("one lot (100 shares) risks %s (100 x (entry %s minus stop %s)), more than your %s max "
+                       "loss per trade. No order. Skip this trade, or plan a closer stop with trader-exit."
+                       % (money(risk * 100), _price(ref), _price(stop), money(max_loss)))
+        elif bound[0] == "max loss":
             refusal = ("one share risks %s (entry %s minus stop %s), more than your %s max loss per trade. "
                        "No order. Skip this trade, or plan a closer stop with trader-exit."
                        % (money(risk), _price(ref), _price(stop), money(max_loss)))
+        elif MARKET == "jp":
+            refusal = ("one lot (100 shares) of %s costs %s, more than your %s limit (%s). No order."
+                       % (sym, money(ref * 100), bound[0],
+                          limits[[l["name"] for l in limits].index(bound[0])]["how"]))
         else:
             refusal = ("one share of %s costs %s, more than your %s limit (%s). No order."
                        % (sym, money(ref), bound[0], limits[[l["name"] for l in limits].index(bound[0])]["how"]))
@@ -875,6 +893,10 @@ def main(argv=None):
     except SizeError as e:
         print("size.py: %s" % e, file=sys.stderr)
         return 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":

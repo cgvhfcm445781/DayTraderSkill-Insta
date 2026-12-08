@@ -52,6 +52,13 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 YAHOO = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=%s&region=US&lang=en-US"
 CHART = "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=1d&interval=5m"
 SEC_FEED = ("https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=%s&type=%s"
@@ -513,7 +520,7 @@ def main(argv=None):
     state = load_json(args.state) or {}
     errors = []
     ua = sec_user_agent(args.user_agent, args.config)
-    sec = not args.no_sec
+    sec = not args.no_sec and MARKET != "jp"   # TSE companies file with EDINET / TDnet, not the SEC
     if sec and not ua and not args.offline:
         errors.append("SEC filings skipped: set sec_user_agent in trader/config.json or "
                       "SEC_USER_AGENT (\"Your Name you@example.com\") to include them")
@@ -540,6 +547,10 @@ def main(argv=None):
             json.dump(state, fh, indent=2)
             fh.write("\n")
     return 0 if any(i["new"] for i in shown) else 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":

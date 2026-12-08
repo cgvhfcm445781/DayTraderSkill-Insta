@@ -57,6 +57,13 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5    # seconds between requests: be polite to free endpoints
 BACKOFF = 2.0  # seconds to wait before the one retry after a 429
@@ -174,7 +181,9 @@ def market_status(now_utc):
     if s:
         o, c = s
         st["opens"], st["closes"] = o.strftime("%H:%M"), c.strftime("%H:%M")
-        if o <= local.time() < c:
+        if MARKET == "jp" and _market.in_lunch(local.time()):
+            st["reason"] = "lunch break (11:30 to 12:30), the afternoon session opens at 12:30"
+        elif o <= local.time() < c:
             st["open"] = True
             st["reason"] = "regular session"
         elif local.time() < o:
@@ -185,7 +194,7 @@ def market_status(now_utc):
     nd = d if (s and local.time() < s[0]) else d + datetime.timedelta(days=1)
     for _ in range(15):
         if session(nd):
-            st["next_open"] = "%s 09:30" % nd.isoformat()
+            st["next_open"] = "%s %s" % (nd.isoformat(), OPEN.strftime("%H:%M"))
             break
         nd += datetime.timedelta(days=1)
     return st
@@ -194,11 +203,14 @@ def market_status(now_utc):
 # ---------------------------------------------------------------- quotes
 
 def stooq_url(sym):
+    if MARKET == "jp":
+        return "https://stooq.com/q/l/?s=%s.jp&f=sd2t2ohlcv&h&e=csv" % _market.jp_code(sym).lower()
     return "https://stooq.com/q/l/?s=%s.us&f=sd2t2ohlcv&h&e=csv" % sym.lower().replace(".", "-")
 
 
 def yahoo_url(sym, host=YAHOO_HOSTS[0]):
-    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, sym.upper().replace(".", "-"))
+    ysym = _market.jp_yahoo(sym) if MARKET == "jp" else sym.upper().replace(".", "-")
+    return "https://%s/v8/finance/chart/%s?range=1d&interval=1d" % (host, ysym)
 
 
 def parse_stooq(text, sym):
@@ -781,6 +793,10 @@ def main(argv=None):
     except AlertError as e:
         print("alerts.py: %s" % e, file=sys.stderr)
         return 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":

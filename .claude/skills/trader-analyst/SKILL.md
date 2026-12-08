@@ -11,6 +11,7 @@ description: >-
   changed this quarter", "is revenue growing", "check the 10-Q", "compare
   margins", "sum up the call", "does it report this week", or before trading
   a stock around its earnings.
+  US only (SEC filings / the US Congress), not Japanese companies.
 argument-hint: "[tickers]"
 ---
 
@@ -115,6 +116,13 @@ so the summary read that 10-Q directly.
   cannot derive.
 - Never calls SEC without the User-Agent, and stays well under 10 requests a
   second.
+
+## Japanese stocks (TSE)
+
+This skill is US only (it reads SEC EDGAR). With `"market": "jp"` in
+trader/config.json it still runs on US companies. For a Japanese company, say
+plainly that this skill does not cover it: Japanese filings are on EDINET and
+TDnet.
 
 ## Safety
 

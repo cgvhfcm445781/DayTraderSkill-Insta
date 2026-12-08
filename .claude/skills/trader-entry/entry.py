@@ -61,6 +61,13 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5      # seconds between requests to the free endpoint
 BACKOFF = 5.0    # seconds before the one retry after an HTTP 429
@@ -220,7 +227,7 @@ def next_open(d):
     nd = d + datetime.timedelta(days=1)
     for _ in range(15):
         if session(nd):
-            return "%s 09:30" % nd.isoformat()
+            return "%s %s" % (nd.isoformat(), hm(OPEN))
         nd += datetime.timedelta(days=1)
     return None
 
@@ -353,7 +360,7 @@ def offline_file(path, sym):
 
 def get_chart(sym, interval, day=None, offline=None, today=None):
     """Bars for one ticker, from Yahoo (range=1d for today) or a saved file."""
-    sym = sym.upper()
+    sym = _market.jp_code(sym) if MARKET == "jp" else sym.upper()
     if offline:
         f = offline_file(offline, sym)
         try:
@@ -369,6 +376,8 @@ def get_chart(sym, interval, day=None, offline=None, today=None):
     gran = ch["meta"].get("dataGranularity")
     if gran and gran != interval:
         raise EntryError("%s has %s bars, not %s: use --interval %s" % (sym, gran, interval, gran))
+    if MARKET == "jp":
+        ch["symbol"] = _market.jp_code(ch["symbol"])   # 7203.T -> 7203, the code every tool uses
     return ch
 
 
@@ -443,6 +452,11 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
     res.update(opens=hm(o), closes=hm(c), early_close=NYSE_EARLY_CLOSE.get(day.isoformat()),
                no_entries_before=hm(before), no_entries_after=hm(cutoff))
 
+    jp_slots = None
+    if MARKET == "jp":
+        # TSE: bars are numbered along the session without the lunch break (9:00 = 0, 12:30 = 30 on
+        # 5-minute bars); the 11:30 morning-close print and the closing auction are not bars to trade.
+        jp_slots = {m: i for i, m in enumerate(_market.grid_minutes(step // 60))}
     by_slot = {}
     for b in chart["bars"]:
         if b["t"] % step:
@@ -450,7 +464,12 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
         et = to_eastern(utc_of(b["t"]))
         if et.date() != day or not (open_dt <= et < close_dt):
             continue
-        slot = int((et - open_dt).total_seconds()) // step
+        if jp_slots is not None:
+            slot = jp_slots.get(et.hour * 60 + et.minute)
+            if slot is None:
+                continue
+        else:
+            slot = int((et - open_dt).total_seconds()) // step
         by_slot[slot] = dict(b, et=et, end=et + datetime.timedelta(seconds=step), slot=slot)
     bars, pending = [], None
     now_ts = ts_of(now_utc)
@@ -475,7 +494,7 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
     res["bars_closed"] = len(bars)
 
     if local < open_dt:
-        res.update(phase="pre-open", reason="the NYSE opens at 9:30%s" % (
+        res.update(phase="pre-open", reason="the NYSE opens at %s%s" % (short(o),
             " and the %d-minute range is set at %s" % (or_minutes, short(or_end)) if setup == "orb" else ""))
         return res
 
@@ -566,7 +585,8 @@ def entry_doc(res, now_utc):
             "bar_index": t.get("bar_index"), "price": t.get("price"), "level": res.get("level"),
             "interval": res["interval"],
             "opening_range": {"high": orr["high"], "low": orr["low"], "minutes": orr["minutes"]} if orr else None,
-            "source": "yahoo", "checked_at": iso(now_utc), "reason": res.get("reason")}
+            "source": "yahoo", "checked_at": iso(now_utc),
+            "reason": _market.localize(res.get("reason") or "") if MARKET == "jp" else res.get("reason")}
 
 
 def write_json(path, doc):
@@ -639,6 +659,14 @@ def describe(res):
             out.append("No entry on this setup today. Nothing was placed.")
         if res.get("next_open"):
             out.append("Next open: %s New York." % res["next_open"])
+    if MARKET == "jp" and res["status"] == "waiting":
+        t = when.time()
+        if _market.in_lunch(t):
+            out.append("The TSE is on its lunch break (11:30 to 12:30): the next bar closes at 12:35.")
+        orr = res.get("opening_range")
+        if orr and res["setup"] == "orb" and orr["bars"] < orr["of"]:
+            out.append("Yahoo had %d of the %d range bars (its free data usually misses the 9:00 opening "
+                       "auction): check the range high against your broker's chart." % (orr["bars"], orr["of"]))
     if res.get("early_close"):
         out.append("Early close today at 1:00 p.m. (%s): no new entries after %s." % (
             res["early_close"], res["no_entries_after"]))
@@ -954,6 +982,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("entry.py: stopped.", file=sys.stderr)
         return 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":

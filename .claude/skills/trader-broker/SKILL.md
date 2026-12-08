@@ -14,6 +14,8 @@ description: >-
   says "place the order", "buy it", "execute", "send it to my broker",
   "close my position", "flatten", "get me out", "connect Alpaca", "set up
   paper trading", or after /trader-risk passes.
+  Also Japanese stocks on the Tokyo Stock Exchange (TSE, codes like 7203) when
+  trader/config.json says "market": "jp" (日本株).
 argument-hint: "[order number]"
 ---
 
@@ -199,6 +201,31 @@ buttons: Allow once, Deny. Allow once sends it to the paper account. The
 - Never switches `ALPACA_PAPER_TRADE` or `"paper"` to live. The user does that themselves.
 - Never calls `close_all_positions`, `cancel_all_orders`, option or crypto order tools on its own.
 - Never promises a fill price: a market order and a stop fill at whatever the market gives.
+
+## Japanese stocks (TSE)
+
+This pack also runs on the Tokyo Stock Exchange. It switches when
+`trader/config.json` has `"market": "jp"` (or the environment variable
+`TRADER_MARKET=jp`). The switch lives in `../trader-market/market.py`; every
+tool reads it, so set it once. In TSE mode:
+
+- Symbols are TSE codes: `7203`, `9984`, `130A` (`7203.T` is accepted too).
+- Times are Tokyo (JST). The session is 9:00-11:30 and 12:30-15:30, with
+  continuous trading to 15:25. No half days. The TSE holidays for 2026 and
+  2027 are built in.
+- Prices are yen. Shares trade in lots of 100. The config's `*_usd` keys
+  hold yen amounts in TSE mode.
+- The defaults become: no entries before 09:15 or after 15:00, flat by 15:20.
+- Yahoo's free TSE bars usually miss the 9:00 opening auction and the 15:30
+  closing auction, and they skip a few quiet bars. The tools allow for that:
+  they say so in their output. Tell the person to check the opening-range
+  high against their broker's chart.
+- Talk to the person in Japanese if they write in Japanese.
+- Alpaca and its MCP server do NOT trade Tokyo stocks. The ticket and the
+  yes still work, but after the yes the person enters the order at their own
+  Japanese broker (SBI, Rakuten, Matsui, au Kabucom, and so on), ideally as
+  an IFDOCO order (entry + stop + target). Then record the fill with
+  `ticket.py fill`. Never tell them it was sent.
 
 ## Safety
 

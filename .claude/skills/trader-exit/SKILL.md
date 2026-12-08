@@ -12,6 +12,8 @@ description: >-
   "where's my stop", "set my stop and target", "plan the exit", "when do I get
   out", "stop loss", "what's my R", "risk reward", or right after
   /trader-entry triggers, before /trader-timemachine.
+  Also Japanese stocks on the Tokyo Stock Exchange (TSE, codes like 7203) when
+  trader/config.json says "market": "jp" (日本株).
 argument-hint: "[--stop or-mid|or-low|price:X|pct:X|atr:K] [--target 2R|1R|price:X]"
 ---
 
@@ -119,6 +121,31 @@ sizes it: a $50 max loss per trade buys floor(50 / 5.86) = 8 shares.
 
 It never places an order, never sizes a position, never widens a stop to
 make a plan pass, and never calls a stop a guarantee.
+
+## Japanese stocks (TSE)
+
+This pack also runs on the Tokyo Stock Exchange. It switches when
+`trader/config.json` has `"market": "jp"` (or the environment variable
+`TRADER_MARKET=jp`). The switch lives in `../trader-market/market.py`; every
+tool reads it, so set it once. In TSE mode:
+
+- Symbols are TSE codes: `7203`, `9984`, `130A` (`7203.T` is accepted too).
+- Times are Tokyo (JST). The session is 9:00-11:30 and 12:30-15:30, with
+  continuous trading to 15:25. No half days. The TSE holidays for 2026 and
+  2027 are built in.
+- Prices are yen. Shares trade in lots of 100. The config's `*_usd` keys
+  hold yen amounts in TSE mode.
+- The defaults become: no entries before 09:15 or after 15:00, flat by 15:20.
+- Yahoo's free TSE bars usually miss the 9:00 opening auction and the 15:30
+  closing auction, and they skip a few quiet bars. The tools allow for that:
+  they say so in their output. Tell the person to check the opening-range
+  high against their broker's chart.
+- Talk to the person in Japanese if they write in Japanese.
+- The stop is rounded DOWN to a valid TSE price tick (yobine) and the
+  target to the nearest tick. A TOPIX 500 stock (known from
+  trader/universe.txt) uses the finer TOPIX 500 table; others use the
+  standard table, which is valid for every stock.
+- The default flat-by is 15:20, before the 15:25 closing auction.
 
 ## Safety
 

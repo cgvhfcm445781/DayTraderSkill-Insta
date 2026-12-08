@@ -41,6 +41,13 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 ALPACA_FIELDS = ("symbol", "side", "qty", "notional", "type", "time_in_force", "limit_price",
                  "stop_price", "trail_price", "trail_percent", "extended_hours", "client_order_id",
                  "order_class", "take_profit_limit_price", "stop_loss_stop_price",
@@ -492,6 +499,11 @@ def cmd_show(a):
         blocks.append(text)
         any_ready = any_ready or ready
     print("\n\n".join(blocks))
+    if MARKET == "jp":
+        print("\nTSE: Alpaca and its MCP server do not trade Tokyo stocks. After your yes, enter this order "
+              "yourself at your Japanese broker (a buy of %d-share lots, then a stop-loss and a take-profit, "
+              "or an OCO / IFDOCO order if your broker has one), then record the fill with ticket.py fill."
+              % _market.LOT)
     print("\nOne order at a time: a yes covers one ticket, never the batch. Education and tooling, "
           "not financial advice.")
     return 0 if any_ready else 1
@@ -714,6 +726,10 @@ def main(argv=None):
     except TicketError as e:
         print("ticket.py: %s" % e, file=sys.stderr)
         return 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":

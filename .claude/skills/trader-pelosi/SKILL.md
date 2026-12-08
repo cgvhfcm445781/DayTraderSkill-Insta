@@ -11,6 +11,7 @@ description: >-
   Pelosi buying", "track Nancy Pelosi", "Congress trades", "politician stock
   trades", "did any congressman buy X", "alert me when Pelosi files", or
   "run the Pelosi skill".
+  US only (SEC filings / the US Congress), not Japanese companies.
 argument-hint: "[member name] [--read]"
 ---
 
@@ -140,6 +141,13 @@ does not click it or automate it. The route:
   trade date.
 - Never places an order, and never copies options trades.
 - Never automates the Senate agreement or any login.
+
+## Japanese stocks (TSE)
+
+This skill is US only (it reads the US House Clerk's filings). With `"market": "jp"` in
+trader/config.json it still runs on US companies. For a Japanese company, say
+plainly that this skill does not cover it: Japanese filings are on EDINET and
+TDnet.
 
 ## Safety
 

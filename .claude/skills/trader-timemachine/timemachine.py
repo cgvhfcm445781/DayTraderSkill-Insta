@@ -78,6 +78,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
 BACKOFF = 5.0        # seconds to wait once after a 429
@@ -187,7 +194,7 @@ def clock24(minutes):
 
 def chart_url(sym, host="query2"):
     return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=60d&interval=5m" % (
-        host, urllib.parse.quote(sym.upper().replace(".", "-")))
+        host, urllib.parse.quote(_market.jp_yahoo(sym) if MARKET == "jp" else sym.upper().replace(".", "-")))
 
 
 def _sleep(seconds):
@@ -295,14 +302,14 @@ def parse_bars(result, now_utc):
             continue
         start = utc_of(ts)
         local = to_eastern(start)
-        mins = local.hour * 60 + local.minute - OPEN_MIN
-        if mins < 0 or mins >= SESSION_BARS * 5:
-            dropped["outside_hours"] += 1
+        slot = SLOT_OF.get(local.hour * 60 + local.minute)
+        if slot is None:
+            dropped["outside_hours"] += 1   # TSE: also the lunch break, the 11:30 print, the closing auction
             continue
         if start + datetime.timedelta(seconds=INTERVAL) > as_of:
             dropped["not_complete"] += 1
             continue
-        bars[ts] = {"date": local.date().isoformat(), "slot": mins // 5, "start": local.strftime("%H:%M"),
+        bars[ts] = {"date": local.date().isoformat(), "slot": slot, "start": local.strftime("%H:%M"),
                     "o": o, "h": h, "l": l, "c": c, "v": v or 0}
     return meta, [bars[t] for t in sorted(bars)], dropped
 
@@ -323,11 +330,28 @@ def full_sessions(days, before):
         if d >= before:
             continue
         s = days[d]
+        if MARKET == "jp" and SESSION_BARS - max(2, SESSION_BARS // 10) <= len(s) < SESSION_BARS:
+            s = fill_gaps(s)   # Yahoo's TSE bars: the 9:00 bar and a few quiet bars are often missing
         if len(s) == SESSION_BARS:
             full.append((d, [s[i] for i in range(SESSION_BARS)]))
         else:
             short.append({"date": d, "bars": len(s)})
     return full, short
+
+
+def fill_gaps(s):
+    """TSE: a session with a few bars missing -> every slot filled. A missing bar becomes a flat bar
+    at the previous close (no trade, no move); a missing first bar is flat at the next bar's open."""
+    out = dict(s)
+    first = min(out)
+    for i in range(first - 1, -1, -1):
+        nxt = out[i + 1]
+        out[i] = dict(nxt, slot=i, o=nxt["o"], h=nxt["o"], l=nxt["o"], c=nxt["o"], v=0, filled=True)
+    for i in range(SESSION_BARS):
+        if i not in out:
+            pc = out[i - 1]["c"]
+            out[i] = dict(out[i - 1], slot=i, o=pc, h=pc, l=pc, c=pc, v=0, filled=True)
+    return out
 
 
 # ---------------------------------------------------------------- the simulation (sim.py)
@@ -477,7 +501,7 @@ def history_replay(sessions, rule, last, side="buy"):
         cl = D[last]["c"]
         R = ((t - e) if long else (e - t)) / risk if oc == "target" else -1.0 if oc == "stop" else \
             ((cl - e) if long else (e - cl)) / risk
-        trades.append({"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
+        trades.append({"date": d, "time": clock12(GRID[kk] + 5), "entry": e, "stop": s, "target": t,
                        "outcome": oc or "close", "R": round(R, 2)})
     return {
         "sessions": len(sessions), "triggered": len(trades),
@@ -531,7 +555,9 @@ def load_plan(a, now_utc):
 def normalize_plan(raw, src="flags"):
     """A plan dict (trader/plan.json shape) -> the checked plan the time machine runs."""
     sym = str(raw.get("symbol") or "").strip().upper()
-    if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym):
+    if MARKET == "jp":
+        sym = _market.jp_code(sym)
+    if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym) and not (MARKET == "jp" and _market.is_jp_code(sym)):
         raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
     side = str(raw.get("side") or "buy").lower()
     if side not in ("buy", "sell"):
@@ -553,10 +579,10 @@ def normalize_plan(raw, src="flags"):
     k = None
     if raw.get("entry_time"):
         close_min = parse_clock(raw["entry_time"], "entry_time")
-        if (close_min - OPEN_MIN) % 5:
-            raise TMError("entry_time %s is not on the 5-minute grid (use the bar's close, e.g. 10:15 AM)"
-                          % raw["entry_time"])
-        k = (close_min - OPEN_MIN) // 5 - 1
+        if close_min not in END_OF:
+            raise TMError("entry_time %s is not on the 5-minute grid of the session (use the bar's close, "
+                          "e.g. 10:15 AM)" % raw["entry_time"])
+        k = END_OF[close_min]
     if raw.get("entry_bar") is not None:
         try:
             kb = int(raw["entry_bar"])
@@ -569,8 +595,8 @@ def normalize_plan(raw, src="flags"):
     if k is None:
         raise TMError("the plan needs entry_time (the entry bar's close, e.g. 10:15 AM) or entry_bar")
     if not 0 <= k <= SESSION_BARS - 2:
-        raise TMError("the entry must close between 9:35 AM and 3:55 PM to leave bars to replay "
-                      "(got %s)" % clock12(OPEN_MIN + 5 * (k + 1)))
+        raise TMError("the entry must close between %s and %s to leave bars to replay (got bar %d)"
+                      % (clock12(GRID[0] + 5), clock12(GRID[-2] + 5), k))
     orng = raw.get("opening_range") or {}
     or_min = orng.get("minutes", 15) if isinstance(orng, dict) else 15
     try:
@@ -582,7 +608,7 @@ def normalize_plan(raw, src="flags"):
     risk = (entry - stop) if long else (stop - entry)
     return {
         "symbol": sym, "side": side, "date": date, "setup": str(raw.get("setup") or "orb"),
-        "entry": entry, "entry_time": clock12(OPEN_MIN + 5 * (k + 1)), "entry_bar": k,
+        "entry": entry, "entry_time": clock12(GRID[k] + 5), "entry_bar": k,
         "stop": stop, "target": target, "risk_per_share": round(risk, 2),
         "target_r": round(((target - entry) if long else (entry - target)) / risk, 2),
         "opening_range": dict(orng, minutes=or_min) if isinstance(orng, dict) else {"minutes": or_min},
@@ -624,7 +650,7 @@ def resolve_rule(plan, entry_day):
 # ---------------------------------------------------------------- the run
 
 def _until12(mc):
-    t = mc.get("until") or "16:00"
+    t = mc.get("until") or clock24(CLOSE_MIN)
     return clock12(int(t[:2]) * 60 + int(t[3:]))
 
 
@@ -686,7 +712,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     result = chart_result(text, sym)
     meta, bars, dropped = parse_bars(result, now_utc)
     msym = str(meta.get("symbol") or "").upper()
-    if msym and msym != sym.replace(".", "-"):
+    if msym and msym != (_market.jp_yahoo(sym) if MARKET == "jp" else sym.replace(".", "-")):
         raise TMError("the data is for %s but the plan is for %s" % (msym, sym))
     gran = meta.get("dataGranularity")
     if gran and gran != "5m":
@@ -697,10 +723,11 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     early = plan["date"] in NYSE_EARLY_CLOSE
     end_min = EARLY_MIN if early else CLOSE_MIN
     until_min = end_min if until is None else parse_clock(until, "--until")
-    if (until_min - OPEN_MIN) % 5 or until_min > end_min:
+    if until_min not in END_OF or until_min > end_min:
         raise TMError("--until must be on the 5-minute grid and no later than %s%s"
-                      % (clock12(end_min), " (an early close)" if early else ""))
-    last = (until_min - OPEN_MIN) // 5 - 1
+                      % (clock12(end_min), " (an early close)" if early else
+                         " (TSE: a bar close, not in the 11:30-12:30 lunch break)" if MARKET == "jp" else ""))
+    last = END_OF[until_min]
     if last <= k:
         raise TMError("--until %s leaves nothing to replay after the %s entry" % (clock12(until_min),
                                                                              plan["entry_time"]))
@@ -710,7 +737,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         reason = ("no bars for that day" if not entry_day else
                   "the data stops at the %s bar" % entry_day[max(entry_day)]["start"])
         raise TMError("the entry is not in the data: no complete %s bar (closing %s) on %s for %s (%s)"
-                      % (clock24(OPEN_MIN + 5 * k), plan["entry_time"], plan["date"], sym, reason))
+                      % (clock24(GRID[k]), plan["entry_time"], plan["date"], sym, reason))
     eb = entry_day[k]
     warn = []
     if not eb["l"] - 0.01 <= plan["entry"] <= eb["h"] + 0.01:
@@ -724,7 +751,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window, plan["side"])
     mc = dict(mc, until=clock24(until_min), pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0],
-              band_times=[clock24(OPEN_MIN + 5 * (j + 1)) for j in range(k, last + 1)])
+              band_times=[clock24(GRID[j] + 5) for j in range(k, last + 1)])
     rule = resolve_rule(plan, entry_day)
     plan_out = {kk: v for kk, v in plan.items() if v is not None}
     if rule:
@@ -928,7 +955,7 @@ def main(argv=None):
         p.add_argument("--replays", type=int, default=10000)
         p.add_argument("--seed", type=int, default=19)
         p.add_argument("--window", type=int, default=2, help="draw from the same time of day +- this many bars")
-        p.add_argument("--until", help="end each replay at this time (default 16:00, the close)")
+        p.add_argument("--until", help="end each replay at this time (default the close: 16:00, TSE 15:25)")
         p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" New York, or ISO with Z)')
 
@@ -950,6 +977,19 @@ def main(argv=None):
     except TMError as e:
         print("timemachine.py: %s" % e, file=sys.stderr)
         return 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
+# The session's 5-minute bar starts, in minutes after midnight. NYSE: 9:30..15:55 (78).
+# TSE: 9:00..11:25 and 12:30..15:20 (65), so the replays and the history step over the lunch break.
+GRID = _market.grid_minutes(5) if MARKET == "jp" else [OPEN_MIN + 5 * i for i in range(SESSION_BARS)]
+if MARKET == "jp":
+    SESSION_BARS = len(GRID)
+    CLOSE_MIN = GRID[-1] + 5          # 15:25, the end of continuous trading
+    EARLY_MIN = CLOSE_MIN
+SLOT_OF = {m: i for i, m in enumerate(GRID)}
+END_OF = {m + 5: i for i, m in enumerate(GRID)}
 
 
 if __name__ == "__main__":

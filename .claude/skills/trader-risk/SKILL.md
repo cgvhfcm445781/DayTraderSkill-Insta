@@ -15,6 +15,8 @@ description: >-
   an order that passed. Use when the user says "check my order", "is this
   safe", "risk check", "does this break my rules", "can I take this trade",
   "how much have I risked today", or before /trader-broker, always.
+  Also Japanese stocks on the Tokyo Stock Exchange (TSE, codes like 7203) when
+  trader/config.json says "market": "jp" (日本株).
 argument-hint: "[path to orders.json]"
 ---
 
@@ -159,6 +161,28 @@ it is after the 3:30 entry cutoff: it is an exit.
 It never places an order, never edits an order to make it pass, never
 loosens a limit, never blocks a sell that only gets the user out, and never
 treats a PASS as the user's yes.
+
+## Japanese stocks (TSE)
+
+This pack also runs on the Tokyo Stock Exchange. It switches when
+`trader/config.json` has `"market": "jp"` (or the environment variable
+`TRADER_MARKET=jp`). The switch lives in `../trader-market/market.py`; every
+tool reads it, so set it once. In TSE mode:
+
+- Symbols are TSE codes: `7203`, `9984`, `130A` (`7203.T` is accepted too).
+- Times are Tokyo (JST). The session is 9:00-11:30 and 12:30-15:30, with
+  continuous trading to 15:25. No half days. The TSE holidays for 2026 and
+  2027 are built in.
+- Prices are yen. Shares trade in lots of 100. The config's `*_usd` keys
+  hold yen amounts in TSE mode.
+- The defaults become: no entries before 09:15 or after 15:00, flat by 15:20.
+- Yahoo's free TSE bars usually miss the 9:00 opening auction and the 15:30
+  closing auction, and they skip a few quiet bars. The tools allow for that:
+  they say so in their output. Tell the person to check the opening-range
+  high against their broker's chart.
+- Talk to the person in Japanese if they write in Japanese.
+- A TSE code (4 characters) is the only asset, qty must be whole lots of
+  100, and the lunch break (11:30-12:30) blocks new entries like a closed market.
 
 ## Safety
 

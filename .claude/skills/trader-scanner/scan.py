@@ -79,6 +79,13 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trader-market"))
+try:
+    import market as _market  # trader-market/market.py: "market": "jp" switches to the Tokyo Stock Exchange
+except ImportError:  # pragma: no cover - the folder was copied without it
+    _market = None
+sys.path.pop(0)
+
 UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
 NASDAQ_FILES = ("nasdaqlisted.txt", "otherlisted.txt")
@@ -271,6 +278,11 @@ def to_yahoo(sym):
     return sym.upper().replace(".", "-")
 
 
+def from_yahoo(ysym):
+    """Yahoo's symbol -> ours: BRK-B -> BRK.B (7203.T -> 7203 on the TSE)."""
+    return ysym.upper().replace("-", ".")
+
+
 def spark_path(symbols, rng, interval):
     return "/v7/finance/spark?symbols=%s&range=%s&interval=%s" % (
         ",".join(to_yahoo(s) for s in symbols), rng, interval)
@@ -309,7 +321,7 @@ def parse_spark(text_or_doc, wanted=None):
         if not resp:
             continue
         ysym = item.get("symbol") or (resp[0].get("meta") or {}).get("symbol") or ""
-        sym = (wanted or {}).get(ysym.upper(), ysym.upper().replace("-", "."))
+        sym = (wanted or {}).get(ysym.upper(), from_yahoo(ysym))
         out[sym] = series_from_result(resp[0])
     if err and not out:
         raise ScanError("Yahoo spark: %s" % (err.get("description") or err.get("code") or err))
@@ -356,7 +368,7 @@ def _absorb(doc, name_hint, data, errors):
                 sym = (doc["chart"].get("result") or [{}])[0]["meta"]["symbol"]
             except (AttributeError, KeyError, TypeError, IndexError):
                 raise ScanError("an offline v8 chart without a symbol: name the file <TICKER>.json")
-        sym = sym.upper().replace("-", ".")
+        sym = from_yahoo(sym)
         try:
             data[sym] = parse_chart(doc, sym)
         except ScanError as e:
@@ -480,6 +492,135 @@ def build_universe(texts):
     return sorted(kept.items()), counts, created
 
 
+# ---------------------------------------------------------------- universe, TSE (JPX)
+
+JPX_URL = "https://www.jpx.co.jp/markets/statistics-equities/misc/tvdivq0000001vg2-att/data_j.xlsx"
+JPX_FILE = "data_j.xlsx"
+JPX_SEGMENTS = {"prime": "プライム（内国株式）", "standard": "スタンダード（内国株式）",
+                "growth": "グロース（内国株式）"}
+TOPIX500 = ("TOPIX Core30", "TOPIX Large70", "TOPIX Mid400")
+
+
+def _col(ref):
+    letters = re.match(r"[A-Z]+", ref).group(0)
+    n = 0
+    for ch in letters:
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def xlsx_rows(data):
+    """The first sheet of an .xlsx (bytes) -> list of rows (lists of strings). Standard library only."""
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ScanError("the JPX list is not an .xlsx file (JPX may have moved it: see "
+                        "https://www.jpx.co.jp/markets/statistics-equities/misc/01.html)")
+    strings = []
+    if "xl/sharedStrings.xml" in z.namelist():
+        for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iter(ns + "si"):
+            strings.append("".join(t.text or "" for t in si.iter(ns + "t")))
+    sheet = sorted(n for n in z.namelist() if n.startswith("xl/worksheets/sheet"))[0]
+    rows = []
+    for row in ET.fromstring(z.read(sheet)).iter(ns + "row"):
+        cells = {}
+        for c in row.iter(ns + "c"):
+            v = c.find(ns + "v")
+            if c.get("t") == "s" and v is not None:
+                val = strings[int(v.text)]
+            elif c.get("t") == "inlineStr":
+                val = "".join(t.text or "" for t in c.iter(ns + "t"))
+            else:
+                val = v.text if v is not None else ""
+            if val and re.match(r"^\d+\.0$", val):
+                val = val[:-2]
+            cells[_col(c.get("r"))] = val
+        if cells:
+            rows.append([cells.get(i, "") for i in range(max(cells) + 1)])
+    return rows
+
+
+def build_universe_jp(rows, segments=("prime", "standard", "growth")):
+    """JPX listed-company rows -> (kept [(CODE, name, segment, size)], counts, as_of).
+    Keeps domestic stocks (内国株式) of the chosen segments; ETFs, REITs, PRO Market and foreign
+    stocks are out."""
+    if not rows or "コード" not in rows[0]:
+        raise ScanError("not the JPX listed-company list (no コード column)")
+    hdr = rows[0]
+    ix = {k: hdr.index(k) for k in ("日付", "コード", "銘柄名", "市場・商品区分", "規模区分") if k in hdr}
+    want = {JPX_SEGMENTS[s]: s for s in segments}
+    kept, counts, as_of = [], {"rows": 0}, None
+    for r in rows[1:]:
+        g = lambda k: (r[ix[k]] if k in ix and ix[k] < len(r) else "").strip()
+        code, seg = g("コード").upper(), g("市場・商品区分")
+        if not code:
+            continue
+        counts["rows"] += 1
+        as_of = as_of or g("日付")
+        if seg in want and re.match(r"^\d{3}[0-9A-Z]$", code):
+            size = g("規模区分")
+            kept.append((code, g("銘柄名"), want[seg], size if size and size != "-" else ""))
+            counts["keep"] = counts.get("keep", 0) + 1
+        else:
+            counts[seg or "unknown"] = counts.get(seg or "unknown", 0) + 1
+    if as_of and re.match(r"^\d{8}$", as_of):
+        as_of = "%s-%s-%s" % (as_of[:4], as_of[4:6], as_of[6:])
+    return sorted(kept), counts, as_of
+
+
+def cmd_universe_jp(a):
+    t0 = time.time()
+    if a.offline:
+        p = os.path.join(a.offline, JPX_FILE) if os.path.isdir(a.offline) else a.offline
+        if not os.path.exists(p):
+            raise ScanError("no %s in %s" % (JPX_FILE, a.offline))
+        with open(p, "rb") as fh:
+            data = fh.read()
+    else:
+        try:
+            req = urllib.request.Request(JPX_URL, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = r.read()
+        except urllib.error.HTTPError as e:
+            raise ScanError("jpx.co.jp answered HTTP %d for the listed-company list (it may have moved: see "
+                            "https://www.jpx.co.jp/markets/statistics-equities/misc/01.html)" % e.code)
+        except (urllib.error.URLError, OSError) as e:
+            raise ScanError("could not reach www.jpx.co.jp: %s" % getattr(e, "reason", e))
+    segs = [x.strip().lower() for x in (a.segments or "prime,standard,growth").split(",") if x.strip()]
+    bad = [x for x in segs if x not in JPX_SEGMENTS]
+    if bad:
+        raise ScanError("--segments takes prime, standard and growth, not %s" % ", ".join(bad))
+    if getattr(a, "topix500", False):
+        segs = segs or ["prime"]
+    kept, counts, as_of = build_universe_jp(xlsx_rows(data), segs)
+    if getattr(a, "topix500", False):
+        kept = [k for k in kept if k[3] in TOPIX500]
+    if not a.no_write:
+        d = os.path.dirname(a.out)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        with open(a.out, "w", encoding="utf-8") as fh:
+            for code, name, seg, size in kept:
+                fh.write("%s|%s|%s|%s\n" % (code, name, seg, size))
+    if a.json:
+        print(json.dumps({"count": len(kept), "rows": counts.get("rows", 0), "as_of": as_of, "segments": segs,
+                          "topix500_only": bool(getattr(a, "topix500", False)),
+                          "out": None if a.no_write else a.out, "seconds": round(time.time() - t0, 1)},
+                         indent=2, ensure_ascii=False))
+    else:
+        print("JPX listed-company list%s: %s rows." % ((" as of %s" % as_of) if as_of else "",
+                                                       "{:,}".format(counts.get("rows", 0))))
+        print("Kept %s TSE domestic stocks (%s%s)." % ("{:,}".format(len(kept)), ", ".join(segs),
+                                                    ", TOPIX 500 only" if getattr(a, "topix500", False) else ""))
+        if not a.no_write:
+            print("Wrote %s (one CODE|Name|segment|TOPIX size a line)." % a.out)
+    return 0 if kept else 1
+
+
 # ---------------------------------------------------------------- daily setups
 
 def rsi(closes, n=14):
@@ -581,6 +722,33 @@ def slot(day, k):
     return datetime.datetime.combine(day, OPEN) + datetime.timedelta(minutes=BAR_MIN * k)
 
 
+def grid(day):
+    """Start times of every 5-minute bar of the session (naive local time). The TSE has a
+    lunch break (11:30 to 12:30) and its closing auction is left out; the NYSE is one block."""
+    s = session(day)
+    if not s:
+        return []
+    if MARKET == "jp":
+        return [datetime.datetime.combine(day, datetime.time(m // 60, m % 60)) for m in _market.grid_minutes(BAR_MIN)]
+    out, t = [], datetime.datetime.combine(day, s[0])
+    end = datetime.datetime.combine(day, s[1])
+    while t + datetime.timedelta(minutes=BAR_MIN) <= end:
+        out.append(t)
+        t += datetime.timedelta(minutes=BAR_MIN)
+    return out
+
+
+def split_range(bars, n_range):
+    """(range bars, the bars after) by the clock: the range is every bar that starts in the first
+    n_range x 5 minutes of the session. On the NYSE that is bars[:n_range]; on the TSE Yahoo often
+    has no 9:00 bar, so it can be fewer."""
+    if not bars:
+        return [], []
+    end = slot(bars[0]["start"].date(), n_range)
+    rng = [b for b in bars if b["start"] < end]
+    return rng, bars[len(rng):]
+
+
 def session_bars(series, day, cutoff):
     """5-minute bars of `day` that are complete at `cutoff` (naive New York time),
     on the grid, with a close. Sorted, one per slot."""
@@ -597,6 +765,8 @@ def session_bars(series, day, cutoff):
             continue  # another day, or the live tick off the grid
         if et.time() < OPEN or et.time() >= close_t:
             continue  # pre-market, after hours, the 4:00 PM closing print
+        if MARKET == "jp" and et not in grid_set(day):
+            continue  # the TSE's 11:30 morning-close print, the lunch break, the closing auction
         if et + datetime.timedelta(minutes=BAR_MIN) > cutoff:
             continue  # still in progress at the cutoff
         v = series.get("v")
@@ -607,8 +777,24 @@ def session_bars(series, day, cutoff):
     return [out[k] for k in sorted(out)]
 
 
+_GRID_SETS = {}
+
+
+def grid_set(day):
+    if day not in _GRID_SETS:
+        _GRID_SETS[day] = set(grid(day))
+    return _GRID_SETS[day]
+
+
 def usable(bars, day, cutoff, n_range):
-    """Every slot from 9:30 to the cutoff is there, and at least the range."""
+    """Every slot from 9:30 to the cutoff is there, and at least the range.
+    TSE: Yahoo often has no 9:00 bar (the opening auction) and can skip a quiet bar, so a chart
+    is usable with at least one bar in the range and at most 2 (or a tenth, if more) of the bars to
+    the cutoff missing."""
+    if MARKET == "jp":
+        want = [t for t in grid(day) if t + datetime.timedelta(minutes=BAR_MIN) <= cutoff]
+        rng, _ = split_range(bars, n_range)
+        return len(want) >= n_range and bool(rng) and len(bars) >= len(want) - max(2, len(want) // 10)
     want = int((cutoff - slot(day, 0)).total_seconds() // (BAR_MIN * 60))
     s = session(day)
     if s:
@@ -622,23 +808,27 @@ def usable(bars, day, cutoff, n_range):
 def orb_candidate(bars, n_range):
     """Stage 1, closes only: some completed bar after the range closed at or above
     the highest close of the range. Necessary for a breakout (range high >= any range close)."""
-    top = max(b["c"] for b in bars[:n_range])
-    return any(b["c"] >= top for b in bars[n_range:])
+    rng, rest = split_range(bars, n_range)
+    if not rng:
+        return False
+    top = max(b["c"] for b in rng)
+    return any(b["c"] >= top for b in rest)
 
 
 def orb_hit(bars, n_range):
     """Stage 2, real highs and lows: the first completed bar to CLOSE above the range high."""
-    rng = bars[:n_range]
-    if any(b["h"] is None or b["l"] is None for b in rng):
+    rng, _ = split_range(bars, n_range)
+    if not rng or any(b["h"] is None or b["l"] is None for b in rng):
         return None
     oh = max(b["h"] for b in rng)
     ol = min(b["l"] for b in rng)
-    for k in range(n_range, len(bars)):
+    slots = {t: i for i, t in enumerate(grid(bars[0]["start"].date()))}
+    for k in range(len(rng), len(bars)):
         b = bars[k]
         if b["c"] > oh:
             closes_at = b["start"] + datetime.timedelta(minutes=BAR_MIN)
             return {"price": round(b["c"], 2), "at": clock_label(closes_at),
-                    "bar_start": b["start"].strftime("%H:%M"), "bar_index": k,
+                    "bar_start": b["start"].strftime("%H:%M"), "bar_index": slots.get(b["start"], k),
                     "or_high": round(oh, 2), "or_low": round(ol, 2),
                     "pct_over": round((b["c"] / oh - 1) * 100, 2), "_t": closes_at}
     return None
@@ -671,9 +861,10 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
             raise ScanError("The market closed at %s ET on %s. Replay the session with --at 10:15."
                             % (clock_label(close_dt), day_label(day)))
     if cutoff < first_close:
-        raise ScanError("It is %s ET: the %d-minute opening range runs 9:30 to %s and the first bar after it "
+        raise ScanError("It is %s ET: the %d-minute opening range runs %s to %s and the first bar after it "
                         "closes at %s. Run orb again after %s."
-                        % (clock_label(cutoff), or_minutes, clock_label(range_end), clock_label(first_close),
+                        % (clock_label(cutoff), or_minutes, clock_label(OPEN), clock_label(range_end),
+                           clock_label(first_close),
                            clock_label(first_close)))
     if until is not None and cutoff.time() > until:
         raise ScanError("It is %s ET, after %s, your last time for new entries (no_entries_after): an "
@@ -780,6 +971,8 @@ def read_symbols(a, offline_syms=None):
         if not os.path.exists(path):
             raise ScanError("no %s yet: run `scan.py universe` first, or pass --symbols" % path)
         syms = symbols_from_file(path)
+    if MARKET == "jp":
+        syms = [_market.jp_code(s) for s in syms]
     out = []
     for s in syms:
         if s not in out:
@@ -789,6 +982,26 @@ def read_symbols(a, offline_syms=None):
     if not out:
         raise ScanError("no symbols to scan")
     return out
+
+
+def universe_names(a):
+    """TSE: {code: company name} from the universe file, so hits carry the name. {} otherwise."""
+    path = getattr(a, "universe", None) or DEFAULT_UNIVERSE
+    if MARKET != "jp" or not os.path.exists(path):
+        return {}
+    out = {}
+    with open(path, encoding="utf-8") as fh:
+        for ln in fh:
+            parts = ln.rstrip("\n").split("|")
+            if len(parts) > 1 and parts[0] and not parts[0].startswith("#"):
+                out[parts[0].strip().upper()] = parts[1].strip()
+    return out
+
+
+def add_names(hits, names):
+    for h in hits:
+        if h["symbol"] in names:
+            h["name"] = names[h["symbol"]]
 
 
 def symbols_from_file(path):
@@ -827,7 +1040,7 @@ def write_json(path, doc):
     if d:
         os.makedirs(d, exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
+        json.dump(doc, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
 
 
@@ -838,6 +1051,8 @@ def money(x):
 # ---------------------------------------------------------------- commands
 
 def cmd_universe(a):
+    if MARKET == "jp":
+        return cmd_universe_jp(a)
     t0 = time.time()
     texts = {}
     for k, fname in enumerate(NASDAQ_FILES):
@@ -893,6 +1108,7 @@ def cmd_daily(a):
                  % ("{:,}".format(len(symbols)), (len(symbols) + SPARK_MAX - 1) // SPARK_MAX))
         data, failed = fetch_spark(symbols, "3mo", "1d", a.pause, a)
     hits, counts, last_date = scan_daily(data, symbols, now, a.min_price, a.min_volume)
+    add_names(hits, universe_names(a))
     nfailed = len(symbols) - counts["fetched"]
     as_of = ("%s close" % last_date.isoformat()) if last_date else None
     doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "daily",
@@ -904,7 +1120,7 @@ def cmd_daily(a):
     if not a.no_write:
         write_json(a.out, doc)
     if a.json:
-        print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
+        print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2, ensure_ascii=False))
         return 0 if hits else 1
     local = to_eastern(now)
     print("Daily scan, %s ET, closes through %s (Yahoo spark, daily closes only)." % (
@@ -924,8 +1140,9 @@ def cmd_daily(a):
     else:
         print("No setups.")
     for h in hits[:a.show]:
-        print("  %-6s %10s  RSI %5.1f  %s" % (h["symbol"], money(h["price"]), h["rsi"],
-                                              ", ".join(LABEL[t] for t in h["setups"])))
+        print("  %-6s %10s  RSI %5.1f  %s%s" % (h["symbol"], money(h["price"]), h["rsi"],
+                                                ", ".join(LABEL[t] for t in h["setups"]),
+                                                ("  " + h["name"]) if h.get("name") else ""))
     if len(hits) > a.show:
         print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     if not a.no_write:
@@ -944,7 +1161,7 @@ def cmd_orb(a):
     now = parse_now(a.now)
     at = parse_hhmm(a.at) if a.at else None
     cfg = read_config(a.config)
-    until = parse_hhmm(a.until or cfg.get("no_entries_after") or "15:30", "--until")
+    until = parse_hhmm(a.until or cfg.get("no_entries_after") or ("15:00" if MARKET == "jp" else "15:30"), "--until")
     data = failed = None
     explicit_day = None
     offline_syms = None
@@ -979,6 +1196,7 @@ def cmd_orb(a):
             return parse_chart(yahoo_get(chart_path(sym, rng, "%dm" % BAR_MIN)), sym)
     hits, counts, failed2 = scan_orb(data, symbols, day, cutoff, a.or_minutes, a.min_price, a.min_volume, confirm,
                                      a.max_confirm)
+    add_names(hits, universe_names(a))
     failed = dict(failed or {})
     failed.update(failed2)
     nfailed = len([s for s in symbols if s in failed])
@@ -993,10 +1211,14 @@ def cmd_orb(a):
     if not a.no_write:
         write_json(a.out, doc)
     if a.json:
-        print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2))
+        print(json.dumps(dict(doc, counts=counts, seconds=round(time.time() - t0, 1)), indent=2, ensure_ascii=False))
         return 0 if hits else 1
-    print("Opening-range breakout scan, %s %s ET: %d-minute range (9:30 to %s), 5-minute bars, Yahoo."
-          % (day_label(day), clock_label(cutoff), a.or_minutes, clock_label(slot(day, a.or_minutes // BAR_MIN))))
+    print("Opening-range breakout scan, %s %s ET: %d-minute range (%s to %s), 5-minute bars, Yahoo."
+          % (day_label(day), clock_label(cutoff), a.or_minutes, clock_label(OPEN),
+             clock_label(slot(day, a.or_minutes // BAR_MIN))))
+    if MARKET == "jp":
+        print("TSE note: Yahoo's free bars usually miss the 9:00 opening auction, so the range is built "
+              "from the bars Yahoo has (from 9:05 when the 9:00 bar is missing).")
     print("Fetched %s of %s charts%s; %s usable%s; %s candidates, %s confirmed with real highs and lows."
           % ("{:,}".format(counts["fetched"]), "{:,}".format(len(symbols)),
              (" (%s failed or had no data)" % "{:,}".format(nfailed)) if nfailed else "",
@@ -1011,8 +1233,9 @@ def cmd_orb(a):
               % (len(hits), ("the %s checked" % "{:,}".format(counts["confirmed"])) if counts["unconfirmed"]
                  else "{:,}".format(counts["scanned"]), clock_label(cutoff)))
         for h in hits[:a.show]:
-            print("  %8s  %-6s %10s  range %s to %s  %+.2f%% over" % (
-                h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]), h["pct_over"]))
+            print("  %8s  %-6s %10s  range %s to %s  %+.2f%% over%s" % (
+                h["at"], h["symbol"], money(h["price"]), _p(h["or_low"]), _p(h["or_high"]), h["pct_over"],
+                ("  " + h["name"]) if h.get("name") else ""))
         if len(hits) > a.show:
             print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     else:
@@ -1031,9 +1254,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Chart Scanner (trader-scanner): daily setups and opening-range breakouts.")
     sub = ap.add_subparsers(dest="cmd")
 
-    p = sub.add_parser("universe", help="download Nasdaq Trader's lists -> trader/universe.txt")
+    p = sub.add_parser("universe", help="download Nasdaq Trader's lists (TSE: JPX's list) -> trader/universe.txt")
     p.add_argument("--out", default=DEFAULT_UNIVERSE)
-    p.add_argument("--offline", metavar="DIR", help="a folder with nasdaqlisted.txt and otherlisted.txt")
+    p.add_argument("--offline", metavar="DIR", help="a folder with nasdaqlisted.txt and otherlisted.txt "
+                   "(TSE: data_j.xlsx)")
+    p.add_argument("--segments", help="TSE only: prime,standard,growth (default all three)")
+    p.add_argument("--topix500", action="store_true", help="TSE only: keep TOPIX 500 stocks (Core30, Large70, Mid400)")
     p.add_argument("--no-write", action="store_true")
     p.add_argument("--pause", type=float, default=PAUSE)
     p.add_argument("--json", action="store_true")
@@ -1055,10 +1281,11 @@ def main(argv=None):
         p.add_argument("--quiet", action="store_true")
         p.add_argument("--json", action="store_true")
 
+    jp = MARKET == "jp"   # TSE floors: 100 yen, 300,000 shares a day
     p = sub.add_parser("daily", help="pre-market setups from daily closes")
-    common(p, 5.0, 1000000)
+    common(p, 100.0 if jp else 5.0, 300000 if jp else 1000000)
     p = sub.add_parser("orb", help="opening-range breakouts so far today")
-    common(p, 5.0, 0)
+    common(p, 100.0 if jp else 5.0, 0)
     p.add_argument("--or-minutes", type=int, default=15)
     p.add_argument("--max-confirm", type=int, default=MAX_CONFIRM,
                    help="v8 charts to fetch in stage 2, most traded first (%d; 0 = all)" % MAX_CONFIRM)
@@ -1077,6 +1304,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("scan.py: stopped", file=sys.stderr)
         return 1
+
+
+
+MARKET = _market.apply(globals()) if _market else "us"
 
 
 if __name__ == "__main__":
