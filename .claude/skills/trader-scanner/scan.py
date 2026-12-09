@@ -632,8 +632,12 @@ JP_WARNINGS = [
                         "-4.8% vs the market in-sample, -4.3% out-of-sample"),
     ("gap_up_volume", "gap up 3%+ on 2x volume: next 20 days -2.9% / -2.7% vs the market"),
     ("dev25_p20", "20%+ above the 25-day average: next 20 days -2.0% / -2.2% vs the market"),
+    ("surge_fade", "volatile stock up 4%+ closing near the high: a day trade the next session (buy the open, "
+                   "sell the close) did -0.6% / -0.9% / -0.5% vs the market in discovery, validation and test "
+                   "(research/DISCOVERY.md); holds for large caps too"),
 ]
 WARN_DAYS = 20
+ALL_SIZES = {"surge_fade"}         # held in the TOPIX 500 too
 
 
 def jp_warnings(series, now_utc):
@@ -675,6 +679,11 @@ def jp_warnings(series, now_utc):
             out.append(("gap_up_volume", days[k], ago))
         if c / ma25 - 1 > 0.20 and not bars[k - 1][3] / ma25p - 1 > 0.20:
             out.append(("dev25_p20", days[k], ago))
+        if ago == 0 and k >= 21 and c / pc - 1 > 0.04 and rng > 0 and (c - l) / rng >= 0.8:
+            rets = [bars[j][3] / bars[j - 1][3] - 1 for j in range(k - 19, k + 1)]
+            mu = sum(rets) / 20.0
+            if (sum((x - mu) ** 2 for x in rets) / 19.0) ** 0.5 > 0.035:
+                out.append(("surge_fade", days[k], ago))
     labels = dict(JP_WARNINGS)
     return [(k, labels[k], d, ago) for k, d, ago in out]
 
@@ -710,16 +719,19 @@ def cmd_warn(a):
     if a.json:
         print(json.dumps({"checked": len(report), "failed": failed, "stocks": report}, indent=2, ensure_ascii=False))
         return 0
-    flagged = [r for r in report if r["warnings"] and not r["topix500"]]
+    def counts(r):
+        return [x for x in r["warnings"] if not r["topix500"] or x["pattern"] in ALL_SIZES]
+    flagged = [r for r in report if counts(r)]
     print("TSE do-not-buy check, %d stocks (backtest: research/RESULTS.md)." % len(report))
     for r in report:
         if not r["warnings"]:
             continue
         head = "  %-5s %s" % (r["symbol"], r["name"])
-        if r["topix500"]:
-            print(head + "  (TOPIX 500: the warnings did not hold for large caps; shown for information)")
+        if counts(r):
+            print(head + "  WARNING" + ("  (TOPIX 500: only surge_fade counts for large caps)" if r["topix500"]
+                                        and len(counts(r)) < len(r["warnings"]) else ""))
         else:
-            print(head + "  WARNING")
+            print(head + "  (TOPIX 500: the warnings did not hold for large caps; shown for information)")
         seen = {}
         for x in r["warnings"]:
             seen.setdefault(x["pattern"], []).append(x)

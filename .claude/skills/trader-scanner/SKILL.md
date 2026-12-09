@@ -231,6 +231,13 @@ tool reads it, so set it once. In TSE mode:
   average in the last 20 sessions. After those, stocks did 2-5% worse than
   the market over 20 sessions in both test periods. Run it before
   /trader-entry on a TSE stock and pass the warning on in plain words.
+- `surge_fade` (all sizes, TOPIX 500 included, next session only): the last
+  complete bar was up 4%+ on a stock with 20-day volatility over 3.5%,
+  closing in the top 20% of its range. Found by mining 3,080 conditions
+  (`research/DISCOVERY.md`): a day trade the next session (buy the open,
+  sell the close) did 0.5-0.9% worse than the market in discovery,
+  validation and test, in 13 of 14 sectors. No buy condition survived the
+  same search, and per-stock "best conditions" did not carry forward.
 
 ## Safety
 

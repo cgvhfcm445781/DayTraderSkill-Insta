@@ -193,6 +193,19 @@ class Flow(unittest.TestCase):
         self.assertEqual(big[-1]["date"], "2026-11-26")      # the same day research/pattern_lab.py flags
         self.assertEqual(doc["7203"]["warnings"], [])
 
+    def test_7b_surge_fade_next_session_only(self):
+        # research/discover.py: up 4%+, 20-day volatility over 3.5%, close in the top 20% of the range.
+        # Medrx fired on 2026-12-01 (the same day the J-Quants data flags); it is about the next session only.
+        def surge(now):
+            code, out, err = Run({"market": "jp"}).run(tool("trader-scanner", "scan"), "warn", "--offline",
+                                                       os.path.join(JP, "daily3mo"), "--now", now, "--json")
+            self.assertEqual(code, 0, err)
+            doc = {r["symbol"]: r for r in json.loads(out)["stocks"]}
+            return [x["date"] for x in doc["4586"]["warnings"] if x["pattern"] == "surge_fade"]
+        self.assertEqual(surge("2026-12-01 16:00"), ["2026-12-01"])
+        self.assertEqual(surge("2026-12-02 16:00"), [])
+        self.assertEqual(surge("2026-12-01 14:00"), [])        # the day's bar is not complete yet
+
     def test_6_alerts_clock(self):
         code, out, _ = Run().run(tool("trader-alerts", "alerts"), "clock", "--now", "2026-12-31 10:00")
         self.assertIn("Year-end holiday", out)
