@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 research/out/book_trades.csv
+research/out/timemachine_trades.csv
+research/out/timemachine_swing_summary_input.csv.gz
