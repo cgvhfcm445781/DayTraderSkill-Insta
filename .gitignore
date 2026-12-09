@@ -3,3 +3,4 @@ __pycache__/
 research/out/book_trades.csv
 research/out/timemachine_trades.csv
 research/out/timemachine_swing_summary_input.csv.gz
+research/out/analog_sim_trades.csv.gz
