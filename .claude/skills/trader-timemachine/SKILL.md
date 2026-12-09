@@ -181,6 +181,14 @@ tool reads it, so set it once. In TSE mode:
   replays and the history step over the lunch break and end at 15:25.
 - A past session with a few bars missing on Yahoo (usually the 9:00 bar) is
   kept, with each missing bar filled as a flat bar at the previous close.
+- Walk-forward test on 298 liquid TSE stocks (7,447 opening-range trades,
+  2026-10 to 2026-12, `research/TIMEMACHINE.md`): the odds are well
+  calibrated (a 27 % target-first forecast came true 27 % of the time), but
+  they do not pick winners. Trades rated "leans toward the target" did no
+  better than the rest (-0.11R vs -0.06R before costs), and the replays' or
+  the history's average R did not rank real outcomes (rank correlation
+  about 0). Say so with the verdict: it describes the risk, not the
+  direction.
 
 ## Safety
 
