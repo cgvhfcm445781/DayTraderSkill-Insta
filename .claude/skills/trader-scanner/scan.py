@@ -748,6 +748,48 @@ def cmd_warn(a):
     return 0
 
 
+REGIME_ETF = "1306"            # NEXT FUNDS TOPIX ETF: the market
+REGIME_DROP = -0.05
+REGIME_DAYS = 20
+
+
+def cmd_regime(a):
+    """TSE only: has TOPIX fallen 5%+ over 20 sessions? (research/SWING.md: the one swing edge found)."""
+    if MARKET != "jp":
+        raise ScanError("regime is for TSE (\"market\": \"jp\"): it was backtested there only")
+    now = parse_now(a.now)
+    if a.offline:
+        data, failed = load_offline(a.offline)
+        if REGIME_ETF not in data:
+            raise ScanError("no %s.json in %s" % (REGIME_ETF, a.offline))
+        series = data[REGIME_ETF]
+    else:
+        series = parse_chart(yahoo_get(chart_path(REGIME_ETF, "3mo", "1d")), REGIME_ETF)
+    closes = daily_closes(series, now)
+    if len(closes) <= REGIME_DAYS:
+        raise ScanError("need %d+ daily closes of %s, got %d" % (REGIME_DAYS + 1, REGIME_ETF, len(closes)))
+    (d0, c0), (d1, c1) = closes[-1 - REGIME_DAYS], closes[-1]
+    chg = c1 / c0 - 1
+    dip = chg < REGIME_DROP
+    doc = {"etf": REGIME_ETF, "from": d0.isoformat(), "to": d1.isoformat(), "change_20d": round(chg, 4),
+           "dip_regime": dip}
+    if a.json:
+        print(json.dumps(doc, indent=2))
+        return 0
+    print("TOPIX (ETF %s) over the last %d sessions: %+.1f%% (%s close %.1f -> %s close %.1f)" % (
+        REGIME_ETF, REGIME_DAYS, 100 * chg, d0, c0, d1, c1))
+    if dip:
+        print("DIP REGIME: the market fell more than 5% in 20 sessions. In 2021-12..2026-12 this happened 14")
+        print("  times; buying TOPIX at the next open and selling 20 sessions later made money all 14 times")
+        print("  (average +4.7%, vs +1.2% on any day). Among single stocks, the ones furthest below their")
+        print("  25-day average bounced most (+1.5% more than the market per episode, but only 8 of 13 times).")
+        print("  Five years of a mostly rising market: a real bear market would not bounce like this.")
+    else:
+        print("No dip regime (that needs a 20-session fall of more than 5%%). Swing backtest: no stock")
+        print("pattern beat the market reliably outside it (research/SWING.md).")
+    return 0
+
+
 # ---------------------------------------------------------------- daily setups
 
 def rsi(closes, n=14):
@@ -1433,12 +1475,17 @@ def main(argv=None):
     p.add_argument("--now", help="pretend it is this time")
     p.add_argument("--pause", type=float, default=PAUSE)
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("regime", help="TSE: has TOPIX fallen 5%%+ in 20 sessions (the swing dip regime)?")
+    p.add_argument("--offline", metavar="PATH", help="fixture folder or file instead of the network")
+    p.add_argument("--now", help="pretend it is this time")
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
         return 1
     try:
-        return {"universe": cmd_universe, "daily": cmd_daily, "orb": cmd_orb, "warn": cmd_warn}[a.cmd](a)
+        return {"universe": cmd_universe, "daily": cmd_daily, "orb": cmd_orb, "warn": cmd_warn,
+                "regime": cmd_regime}[a.cmd](a)
     except ScanError as e:
         print("scan.py: %s" % e, file=sys.stderr)
         return 1

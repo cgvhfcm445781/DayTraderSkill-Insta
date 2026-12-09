@@ -238,6 +238,12 @@ tool reads it, so set it once. In TSE mode:
   sell the close) did 0.5-0.9% worse than the market in discovery,
   validation and test, in 13 of 14 sectors. No buy condition survived the
   same search, and per-stock "best conditions" did not carry forward.
+- `scan.py regime`: has TOPIX (ETF 1306) fallen more than 5% over 20
+  sessions? Swing backtest on 5 years of J-Quants bars (`research/SWING.md`):
+  no single-stock chart condition beat the market at 5-20 day holds, but
+  buying after such a market drop and holding 20 sessions was up 14 of 14
+  times (+4.7% on average vs +1.2%), with the most oversold stocks bouncing
+  most. Few episodes, all in a rising market: say so when you show it.
 
 ## Safety
 

@@ -206,6 +206,21 @@ class Flow(unittest.TestCase):
         self.assertEqual(surge("2026-12-02 16:00"), [])
         self.assertEqual(surge("2026-12-01 14:00"), [])        # the day's bar is not complete yet
 
+    def test_7c_dip_regime(self):
+        # synthetic TOPIX ETF closes: flat at 3000, then down 0.35 % a day for the last 20 sessions
+        def regime(now):
+            code, out, err = Run({"market": "jp"}).run(tool("trader-scanner", "scan"), "regime", "--offline",
+                                                       os.path.join(JP, "regime"), "--now", now, "--json")
+            self.assertEqual(code, 0, err)
+            return json.loads(out)
+        doc = regime("2026-11-24 16:00")
+        self.assertTrue(doc["dip_regime"])
+        self.assertAlmostEqual(doc["change_20d"], -0.07, places=4)
+        self.assertFalse(regime("2026-10-28 16:00")["dip_regime"])
+        code, out, _ = Run().run(tool("trader-scanner", "scan"), "regime", "--offline", os.path.join(JP, "regime"),
+                                 env_market="us")
+        self.assertNotEqual(code, 0)                            # US market: refused
+
     def test_6_alerts_clock(self):
         code, out, _ = Run().run(tool("trader-alerts", "alerts"), "clock", "--now", "2026-12-31 10:00")
         self.assertIn("Year-end holiday", out)
