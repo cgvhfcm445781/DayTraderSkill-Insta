@@ -182,6 +182,17 @@ class Flow(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("lots of 100", out)
 
+    def test_7_do_not_buy_warnings(self):
+        # Medrx (4586) had high-volume big up candles in late Nov 2026; Toyota (7203) none
+        code, out, err = Run({"market": "jp"}).run(tool("trader-scanner", "scan"), "warn", "--offline",
+                                                   os.path.join(JP, "daily3mo"), "--now", "2026-12-08 16:00",
+                                                   "--json")
+        self.assertEqual(code, 0, err)
+        doc = {r["symbol"]: r for r in json.loads(out)["stocks"]}
+        big = [x for x in doc["4586"]["warnings"] if x["pattern"] == "big_bull_volume"]
+        self.assertEqual(big[-1]["date"], "2026-11-26")      # the same day research/pattern_lab.py flags
+        self.assertEqual(doc["7203"]["warnings"], [])
+
     def test_6_alerts_clock(self):
         code, out, _ = Run().run(tool("trader-alerts", "alerts"), "clock", "--now", "2026-12-31 10:00")
         self.assertIn("Year-end holiday", out)

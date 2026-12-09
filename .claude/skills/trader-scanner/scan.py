@@ -621,6 +621,121 @@ def cmd_universe_jp(a):
     return 0 if kept else 1
 
 
+# ---------------------------------------------------------------- TSE warnings (backtested)
+
+# From research/pattern_lab.py on J-Quants daily bars, 2024-10 to 2026-12 (research/RESULTS.md):
+# after these, TSE stocks outside the TOPIX 500 did reliably WORSE than the market over the next
+# 20 sessions, in-sample (to 2025-12) and out-of-sample (2026). They are "do not buy" warnings.
+# No buy pattern beat the market after costs, the scanner's own five setups included.
+JP_WARNINGS = [
+    ("big_bull_volume", "high-volume big up candle (up 4%+ open to close on 3x volume): next 20 days "
+                        "-4.8% vs the market in-sample, -4.3% out-of-sample"),
+    ("gap_up_volume", "gap up 3%+ on 2x volume: next 20 days -2.9% / -2.7% vs the market"),
+    ("dev25_p20", "20%+ above the 25-day average: next 20 days -2.0% / -2.2% vs the market"),
+]
+WARN_DAYS = 20
+
+
+def jp_warnings(series, now_utc):
+    """[(key, label, date, sessions_ago)] for warnings that fired in the last 20 complete daily bars.
+    Same rules as research/pattern_lab.py."""
+    now = to_eastern(now_utc)
+    today = now.date()
+    s = session(today)
+    today_done = s is None or now.time() >= s[1]
+    rows = {}
+    for i, ts in enumerate(series["t"]):
+        c = series["c"][i]
+        if c is None or not series.get("o") or not series.get("h") or not series.get("l"):
+            continue
+        o, h, l = series["o"][i], series["h"][i], series["l"][i]
+        v = (series.get("v") or [0] * len(series["t"]))[i] or 0
+        if None in (o, h, l):
+            continue
+        d = ts_to_eastern(ts).date()
+        if d > today or (d == today and not today_done):
+            continue
+        rows[d] = (float(o), float(h), float(l), float(c), float(v))
+    days = sorted(rows)
+    bars = [rows[d] for d in days]
+    out = []
+    for k in range(25, len(bars)):
+        o, h, l, c, v = bars[k]
+        pc = bars[k - 1][3]
+        v20 = sum(b[4] for b in bars[k - 20:k]) / 20.0
+        ma25 = sum(b[3] for b in bars[k - 24:k + 1]) / 25.0
+        ma25p = sum(b[3] for b in bars[k - 25:k]) / 25.0
+        ago = len(bars) - 1 - k
+        if ago >= WARN_DAYS:
+            continue
+        rng = h - l
+        if c / o - 1 > 0.04 and v20 and v > 3 * v20 and rng > 0 and (h - c) / rng < 0.2:
+            out.append(("big_bull_volume", days[k], ago))
+        if o / pc - 1 > 0.03 and v20 and v > 2 * v20 and c > o:
+            out.append(("gap_up_volume", days[k], ago))
+        if c / ma25 - 1 > 0.20 and not bars[k - 1][3] / ma25p - 1 > 0.20:
+            out.append(("dev25_p20", days[k], ago))
+    labels = dict(JP_WARNINGS)
+    return [(k, labels[k], d, ago) for k, d, ago in out]
+
+
+def cmd_warn(a):
+    """TSE only: the backtested "do not buy" warnings for a list of stocks (v8 daily charts)."""
+    if MARKET != "jp":
+        raise ScanError("warn is for TSE stocks (\"market\": \"jp\"): the warnings were backtested there only")
+    now = parse_now(a.now)
+    if a.offline:
+        data, failed = load_offline(a.offline)
+        symbols = read_symbols(a, sorted(set(data) | set(failed)))
+    else:
+        symbols = read_symbols(a)
+        data, failed = {}, {}
+        for k, sym in enumerate(symbols):
+            if k and a.pause:
+                SLEEP(a.pause)
+            try:
+                data[sym] = parse_chart(yahoo_get(chart_path(sym, "3mo", "1d")), sym)
+            except ScanError as e:
+                failed[sym] = str(e)
+    names = universe_names(a)
+    big = _market.topix500_codes(getattr(a, "universe", None) or DEFAULT_UNIVERSE)
+    report = []
+    for sym in symbols:
+        if sym not in data:
+            continue
+        w = jp_warnings(data[sym], now)
+        report.append({"symbol": sym, "name": names.get(sym, ""), "topix500": sym in big,
+                       "warnings": [{"pattern": k, "why": lab, "date": d.isoformat(), "sessions_ago": ago}
+                                    for k, lab, d, ago in w]})
+    if a.json:
+        print(json.dumps({"checked": len(report), "failed": failed, "stocks": report}, indent=2, ensure_ascii=False))
+        return 0
+    flagged = [r for r in report if r["warnings"] and not r["topix500"]]
+    print("TSE do-not-buy check, %d stocks (backtest: research/RESULTS.md)." % len(report))
+    for r in report:
+        if not r["warnings"]:
+            continue
+        head = "  %-5s %s" % (r["symbol"], r["name"])
+        if r["topix500"]:
+            print(head + "  (TOPIX 500: the warnings did not hold for large caps; shown for information)")
+        else:
+            print(head + "  WARNING")
+        seen = {}
+        for x in r["warnings"]:
+            seen.setdefault(x["pattern"], []).append(x)
+        for key, xs in seen.items():
+            last = xs[-1]
+            print("      %s: %s, last %s (%d session%s ago)" % (
+                dict(JP_WARNINGS)[key], "once" if len(xs) == 1 else "%d times" % len(xs), last["date"],
+                last["sessions_ago"], "" if last["sessions_ago"] == 1 else "s"))
+    if not flagged:
+        print("No warnings on the stocks outside the TOPIX 500.")
+    if failed:
+        print("No data for: %s" % ", ".join(sorted(failed)))
+    print("A warning is a backtested tendency over 2024-10 to 2026-12, not a certainty.")
+    return 0
+
+
 # ---------------------------------------------------------------- daily setups
 
 def rsi(closes, n=14):
@@ -1147,6 +1262,10 @@ def cmd_daily(a):
         print("  ... and %d more in the watchlist (--show N for more)." % (len(hits) - a.show))
     if not a.no_write:
         print("Wrote %s (mode daily, %d hit%s)." % (a.out, len(hits), "" if len(hits) == 1 else "s"))
+    if MARKET == "jp":
+        print("TSE backtest (J-Quants, 2024-10 to 2026-12): none of these five setups beat the market after "
+              "costs, and bull flags did worse than average. Treat hits as charts to look at, then run "
+              "scan.py warn --watchlist %s for the do-not-buy warnings." % a.out)
     print(NOTE + " Next: pick one chart, then /trader-news TICKER.")
     return 0 if hits else 1
 
@@ -1292,12 +1411,22 @@ def main(argv=None):
     p.add_argument("--at", help="cut the clock at this New York time, HH:MM")
     p.add_argument("--until", help="no new entries after HH:MM (default: config no_entries_after, 15:30)")
     p.add_argument("--config", default="trader/config.json")
+    p = sub.add_parser("warn", help="TSE: backtested do-not-buy warnings for a list of stocks")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--symbols", help="comma-separated codes")
+    g.add_argument("--watchlist", metavar="FILE", help="a watchlist.json (hits) or a text file of codes")
+    p.add_argument("--universe", help="symbol list, CODE|Name|segment|size (default %s)" % DEFAULT_UNIVERSE)
+    p.add_argument("--limit", type=int)
+    p.add_argument("--offline", metavar="PATH", help="fixture folder or file instead of the network")
+    p.add_argument("--now", help="pretend it is this time")
+    p.add_argument("--pause", type=float, default=PAUSE)
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
         return 1
     try:
-        return {"universe": cmd_universe, "daily": cmd_daily, "orb": cmd_orb}[a.cmd](a)
+        return {"universe": cmd_universe, "daily": cmd_daily, "orb": cmd_orb, "warn": cmd_warn}[a.cmd](a)
     except ScanError as e:
         print("scan.py: %s" % e, file=sys.stderr)
         return 1

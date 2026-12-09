@@ -220,6 +220,17 @@ tool reads it, so set it once. In TSE mode:
 - Liquidity floors default to ¥100 and 300,000 shares a day (daily).
 - The opening range is 9:00 to 9:15. Bars of the lunch break, the 11:30
   morning-close print and the closing auction are not bars.
+- Backtest on J-Quants daily bars (2024-10 to 2026-12, `research/RESULTS.md`):
+  none of the five daily setups, nor any of 30 Japanese / classic patterns
+  (inverse head and shoulders, double bottom, sakata candles, golden crosses,
+  ichimoku sanyaku ...), beat the market after costs. Say so when you show
+  TSE hits: they are charts to look at, not edges.
+- `scan.py warn --watchlist trader/watchlist.json` (or `--symbols 4586,7203`)
+  shows the backtested do-not-buy warnings for stocks outside the TOPIX 500:
+  a high-volume big up candle, a gap up on volume, or 20%+ above the 25-day
+  average in the last 20 sessions. After those, stocks did 2-5% worse than
+  the market over 20 sessions in both test periods. Run it before
+  /trader-entry on a TSE stock and pass the warning on in plain words.
 
 ## Safety
 
