@@ -1,0 +1,30 @@
+{
+ "0": {
+  "pairs": 118963,
+  "corr_stock_part_DV_T": -0.012197013962347061,
+  "stocks": 1821,
+  "own_best_T": -0.0001581016445544621,
+  "own_best_T_t": 0.4991321212577243,
+  "own_worst_T": -0.0006223655098935088,
+  "own_worst_T_t": -3.144051055020094,
+  "baseline_T": -0.00022143132097371006,
+  "own_best_stock_part_T": -0.00015724070898458917,
+  "own_best_stock_part_t": -1.1064532646355765,
+  "own_worst_stock_part_T": -0.0005712830718507343,
+  "own_worst_stock_part_t": -3.825416815673627
+ },
+ "5": {
+  "pairs": 118624,
+  "corr_stock_part_DV_T": -0.017715211558572815,
+  "stocks": 1819,
+  "own_best_T": -0.0009606925704376337,
+  "own_best_T_t": 1.0926812212981045,
+  "own_worst_T": -0.00405830602932815,
+  "own_worst_T_t": -5.411910391314525,
+  "baseline_T": -0.0014536199136738852,
+  "own_best_stock_part_T": -0.001066829215708949,
+  "own_best_stock_part_t": -1.9837940825759464,
+  "own_worst_stock_part_T": -0.0036587688276133764,
+  "own_worst_stock_part_t": -6.062340532937697
+ }
+}
