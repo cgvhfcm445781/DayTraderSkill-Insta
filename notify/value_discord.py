@@ -3,7 +3,7 @@
 
     DISCORD_WEBHOOK_URL=... JQUANTS_API_KEY=... python3 notify/value_discord.py [--budget 3000000]
 
-Runs after the close. On the first trading session of a month it:
+Runs in the evening, after the close (Yahoo needs a few hours to have every stock's day). On the first trading session of a month it:
   1. downloads the J-Quants listing and the last 14 months of results (statements),
      and two years of daily prices from Yahoo Finance,
   2. picks the 30 stocks (value_pick.py: TOPIX 500, 15 defensive + 15 other, at most 4 per sector),
@@ -70,9 +70,22 @@ def fetch(folder, today, months=14):
     f.to_parquet(os.path.join(folder, "fin_summary.parquet"), index=False)
     log("statements: %d" % len(f))
     px = download(sorted(c[:4] for c in m["Code"].astype(str)), period="2y", log=open(os.devnull, "w"))
+    px = complete_days(px)
     for y, g in px.groupby(px.date.dt.year):
         g.to_parquet(os.path.join(folder, "yf_%d.parquet" % y), index=False)
     log("prices: %d stocks, last day %s" % (px.code.nunique(), px.date.max().date()))
+
+
+def complete_days(px):
+    """Drops trailing days that Yahoo has for only part of the stocks (run during the session, or before
+    Yahoo has updated after the close): picking on them would leave most stocks out."""
+    n = px.groupby("date").size()
+    full = n.rolling(5, min_periods=1).median().shift(1)
+    while len(n) > 1 and n.iloc[-1] < 0.8 * full.iloc[-1]:
+        log("%s has prices for only %d stocks: using %s instead" % (n.index[-1].date(), n.iloc[-1], n.index[-2].date()))
+        px = px[px.date < n.index[-1]]
+        n, full = n.iloc[:-1], full.iloc[:-1]
+    return px
 
 
 def yen(x):
@@ -135,8 +148,14 @@ def compose(P, budget):
     ret = AC.pct_change()
     port = simulate(ret.iloc[max(1, t - 499):t + 1], now)
     worst, worst_name = 0.0, ""
+    hist = AC
+    try:                                    # ten years for the 30 stocks, to replay the older crashes too
+        h = download([c[:4] for c in now], period="10y", log=open(os.devnull, "w"))
+        hist = h.pivot(index="date", columns="code", values="AdjClose")
+    except Exception as e:                  # noqa: BLE001
+        log("ten-year prices not available (%s): replaying the crashes inside two years only" % e)
     for lo, hi, name in CRASHES:
-        seg = AC.loc[lo:hi, [c for c in now if c in AC.columns]]
+        seg = hist.loc[lo:hi, [c for c in now if c in hist.columns]]
         if len(seg) > 1:
             r = (seg.iloc[-1] / seg.iloc[0] - 1).dropna()
             if len(r) and r.mean() < worst:
@@ -203,6 +222,11 @@ def main(argv=None):
             os.makedirs(a.keep, exist_ok=True)
         if not a.data:
             fetch(folder, today)
+        if not a.force:
+            last = max(pd.read_parquet(f, columns=["date"]).date.max()
+                       for f in __import__("glob").glob(os.path.join(folder, "yf_*.parquet")))
+            if last.date() != today:
+                raise SystemExit("Yahoo does not have today's prices for most stocks yet: run it again later")
         P = load_panel(folder, folder)
         msgs = chunks(compose(P, a.budget))
     if a.dry_run:
