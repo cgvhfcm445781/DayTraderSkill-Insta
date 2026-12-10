@@ -86,6 +86,9 @@ def compose(P, budget):
     prev = [i for i in firsts if i < t]
     t_prev = prev[-1] if prev else None
     now = pick(P, t)
+    if len(now) < 20:
+        raise SystemExit("only %d stocks could be picked on %s: the downloaded data looks incomplete" % (
+            len(now), idx[t].date()))
     before = pick(P, t_prev) if t_prev is not None else []
     names, master = P["names"], P["master"]
     sec = dict(zip(master.Code.astype(str), master.S17Nm))
@@ -184,7 +187,8 @@ def main(argv=None):
     ap.add_argument("--budget", type=float, default=float(os.environ.get("BUDGET") or 0))
     ap.add_argument("--force", action="store_true", help="send even if today is not the month's first session")
     ap.add_argument("--dry-run", action="store_true", help="print the message instead of sending it")
-    ap.add_argument("--data", help="use these folders (yf_*.parquet, fin_summary, master) instead of downloading")
+    ap.add_argument("--data", help="use this folder (yf_*.parquet, fin_summary, master) instead of downloading")
+    ap.add_argument("--keep", help="download into this folder and keep it (for checking; never commit it)")
     a = ap.parse_args(argv)
     today = dt.datetime.now(JST).date()
     if not a.force and not first_session_today(today):
@@ -194,7 +198,9 @@ def main(argv=None):
     if not url and not a.dry_run:
         raise SystemExit("DISCORD_WEBHOOK_URL is not set")
     with tempfile.TemporaryDirectory() as tmp:
-        folder = a.data or tmp
+        folder = a.data or a.keep or tmp
+        if a.keep:
+            os.makedirs(a.keep, exist_ok=True)
         if not a.data:
             fetch(folder, today)
         P = load_panel(folder, folder)
