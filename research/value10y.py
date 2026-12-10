@@ -40,7 +40,9 @@ def load_panel(yf_dir, jq_dir):
     sp = SP.fillna(0).replace(0, 1.0)
     F = sp[::-1].cumprod()[::-1].shift(-1).fillna(1.0)          # splits after each day
     raw = C * F
-    uni = (raw >= 100) & ((C * V).rolling(20).mean() >= 1e8) & O.shift(-1).notna()
+    nxt = O.shift(-1).notna()
+    nxt.iloc[-1] = C.iloc[-1].notna()                              # the latest session: the buy is tomorrow
+    uni = (raw >= 100) & ((C * V).rolling(20).mean() >= 1e8) & nxt
 
     f = pd.read_parquet(os.path.join(jq_dir, "fin_summary.parquet"))
     f["Code"] = f["Code"].astype(str)

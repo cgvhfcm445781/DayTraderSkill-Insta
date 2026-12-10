@@ -1,0 +1,41 @@
+name: 割安株ルールの売買をDiscordに通知
+
+# Every day of the month's first week at 16:40 JST (07:40 UTC), after the close. The script sends only on the
+# month's first trading session and does nothing on the other days.
+# Run it by hand from the Actions tab ("Run workflow") to send the current picks now.
+# Secrets (Settings > Secrets and variables > Actions): JQUANTS_API_KEY, DISCORD_WEBHOOK_URL.
+# Optional variable: BUDGET (yen), to show the shares to buy.
+on:
+  schedule:
+    - cron: "40 7 1-8 * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "初日でなくても今すぐ送る"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy pyarrow yfinance
+      - name: Send
+        env:
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          BUDGET: ${{ vars.BUDGET }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
+            python notify/value_discord.py --force
+          else
+            python notify/value_discord.py
+          fi

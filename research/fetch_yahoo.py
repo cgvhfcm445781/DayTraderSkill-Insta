@@ -18,29 +18,19 @@ import pandas as pd
 import yfinance as yf
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--master", default="/home/user/jq_data/master.parquet")
-    ap.add_argument("--out", default="/home/user/yf_data")
-    ap.add_argument("--period", default="10y")
-    ap.add_argument("--batch", type=int, default=100)
-    a = ap.parse_args(argv)
-    m = pd.read_parquet(a.master).sort_values("Date").drop_duplicates("Code", keep="last")
-    m = m[m["Mkt"].isin(["0111", "0112", "0113"]) & (m["S17"] != "99")]
-    m = m[m["Date"] == m["Date"].max()]                      # listed on the latest master date
-    codes = sorted(c[:4] for c in m["Code"].astype(str))
-    os.makedirs(a.out, exist_ok=True)
+def download(codes, period="10y", batch=100, log=sys.stderr):
+    """Daily bars for 4-character TSE codes; returns one long table (code in J-Quants' 5-character form)."""
     parts = []
-    for i in range(0, len(codes), a.batch):
-        chunk = codes[i:i + a.batch]
+    for i in range(0, len(codes), batch):
+        chunk = codes[i:i + batch]
         tick = [c + ".T" for c in chunk]
         for attempt in range(3):
             try:
-                df = yf.download(tick, period=a.period, auto_adjust=False, actions=True, group_by="ticker",
+                df = yf.download(tick, period=period, auto_adjust=False, actions=True, group_by="ticker",
                                  threads=True, progress=False)
                 break
             except Exception as e:                            # noqa: BLE001
-                print("  retry %s: %s" % (chunk[0], e), file=sys.stderr)
+                print("  retry %s: %s" % (chunk[0], e), file=log)
                 time.sleep(10)
         else:
             continue
@@ -55,9 +45,24 @@ def main(argv=None):
             x["code"] = c + "0"                               # J-Quants 5-digit code
             parts.append(x[["date", "code", "Open", "High", "Low", "Close", "AdjClose", "Volume", "Dividends",
                             "Splits"]])
-        print("  %d / %d" % (min(i + a.batch, len(codes)), len(codes)), file=sys.stderr)
+        print("  %d / %d" % (min(i + batch, len(codes)), len(codes)), file=log)
         time.sleep(1)
-    allx = pd.concat(parts, ignore_index=True)
+    return pd.concat(parts, ignore_index=True)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--master", default="/home/user/jq_data/master.parquet")
+    ap.add_argument("--out", default="/home/user/yf_data")
+    ap.add_argument("--period", default="10y")
+    ap.add_argument("--batch", type=int, default=100)
+    a = ap.parse_args(argv)
+    m = pd.read_parquet(a.master).sort_values("Date").drop_duplicates("Code", keep="last")
+    m = m[m["Mkt"].isin(["0111", "0112", "0113"]) & (m["S17"] != "99")]
+    m = m[m["Date"] == m["Date"].max()]                      # listed on the latest master date
+    codes = sorted(c[:4] for c in m["Code"].astype(str))
+    os.makedirs(a.out, exist_ok=True)
+    allx = download(codes, a.period, a.batch)
     for y, g in allx.groupby(allx.date.dt.year):
         g.to_parquet(os.path.join(a.out, "yf_%d.parquet" % y), index=False)
     print("%d stocks, %d rows, %s .. %s" % (allx.code.nunique(), len(allx), allx.date.min().date(),
