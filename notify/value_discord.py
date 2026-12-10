@@ -3,13 +3,15 @@
 
     DISCORD_WEBHOOK_URL=... JQUANTS_API_KEY=... python3 notify/value_discord.py [--budget 3000000]
 
-Runs in the evening, after the close (Yahoo needs a few hours to have every stock's day). On the first trading session of a month it:
-  1. downloads the J-Quants listing and the last 14 months of results (statements),
-     and two years of daily prices from Yahoo Finance,
+Runs after the close, once J-Quants has the day's prices (about 16:30 JST). On the first trading session of a
+month (J-Quants' trading calendar) it:
+  1. downloads from J-Quants the listing, the last 14 months of results (statements) and two years of daily
+     prices (one request per day, every stock; split-adjusted, dividends not included),
   2. picks the 30 stocks (value_pick.py: TOPIX 500, 15 defensive + 15 other, at most 4 per sector),
      both today and at the start of last month,
   3. posts to Discord what to sell, what to buy (at tomorrow's open) and what to keep, the shares for your
-     budget, and how much the 30 stocks could lose (simulation and replayed crashes).
+     budget, and how much the 30 stocks could lose (simulation from the two years; replayed crashes, with
+     ten years of Yahoo prices for the 30 stocks, since J-Quants' plan starts in December 2021).
 On any other day it does nothing (use --force to send anyway, --dry-run to print instead of sending).
 
 Nothing is written to the repository and the downloaded data stays in a temporary folder: J-Quants data may
@@ -44,14 +46,16 @@ def log(*a):
     print(*a, file=sys.stderr, flush=True)
 
 
+def sessions(lo, hi):
+    """Trading days between two dates (J-Quants' calendar)."""
+    cal = get("/markets/calendar", **{"from": lo.strftime("%Y%m%d"), "to": hi.strftime("%Y%m%d")})
+    return [dt.date.fromisoformat(r["Date"]) for r in cal if r["HolDiv"] != "0"]
+
+
 def first_session_today(today):
-    """True when today is a trading session and the first of its month (TOPIX ETF bars from Yahoo)."""
-    import yfinance as yf
-    h = yf.download("1306.T", period="1mo", progress=False, auto_adjust=False)
-    days = [d.date() for d in pd.to_datetime(h.index)]
-    if not days or days[-1] != today:
-        return False
-    return len(days) < 2 or days[-2].month != today.month
+    """True when today is the first trading session of its month."""
+    days = sessions(today.replace(day=1), today)
+    return bool(days) and days[0] == today
 
 
 def fetch(folder, today, months=14):
@@ -69,23 +73,25 @@ def fetch(folder, today, months=14):
     f = pd.DataFrame(rows)
     f.to_parquet(os.path.join(folder, "fin_summary.parquet"), index=False)
     log("statements: %d" % len(f))
-    px = download(sorted(c[:4] for c in m["Code"].astype(str)), period="2y", log=open(os.devnull, "w"))
-    px = complete_days(px)
+    codes = set(m["Code"].astype(str))
+    parts = []
+    for d in sessions(today - dt.timedelta(days=760), today):
+        r = get("/equities/bars/daily", date=d.strftime("%Y%m%d"))
+        if r:
+            parts.append(pd.DataFrame(r))
+    px = pd.concat(parts, ignore_index=True)
+    px = px[px["Code"].astype(str).isin(codes)]
+    num = lambda c: pd.to_numeric(px[c], errors="coerce")  # noqa: E731
+    adj = num("AdjFactor").fillna(1.0)
+    # the same columns as the Yahoo files: prices and volume on today's share basis, splits on their day
+    px = pd.DataFrame({"date": pd.to_datetime(px["Date"]), "code": px["Code"].astype(str),
+                       "Open": num("AdjO"), "High": num("AdjH"), "Low": num("AdjL"), "Close": num("AdjC"),
+                       "AdjClose": num("AdjC"), "Volume": num("AdjVo"), "Dividends": 0.0,
+                       "Splits": np.where(adj != 1.0, 1.0 / adj, 0.0)}).dropna(subset=["Close"])
     for y, g in px.groupby(px.date.dt.year):
         g.to_parquet(os.path.join(folder, "yf_%d.parquet" % y), index=False)
-    log("prices: %d stocks, last day %s" % (px.code.nunique(), px.date.max().date()))
-
-
-def complete_days(px):
-    """Drops trailing days that Yahoo has for only part of the stocks (run during the session, or before
-    Yahoo has updated after the close): picking on them would leave most stocks out."""
-    n = px.groupby("date").size()
-    full = n.rolling(5, min_periods=1).median().shift(1)
-    while len(n) > 1 and n.iloc[-1] < 0.8 * full.iloc[-1]:
-        log("%s has prices for only %d stocks: using %s instead" % (n.index[-1].date(), n.iloc[-1], n.index[-2].date()))
-        px = px[px.date < n.index[-1]]
-        n, full = n.iloc[:-1], full.iloc[:-1]
-    return px
+    log("prices: %d stocks, %d sessions, last day %s" % (px.code.nunique(), px.date.nunique(),
+                                                        px.date.max().date()))
 
 
 def yen(x):
@@ -226,7 +232,7 @@ def main(argv=None):
             last = max(pd.read_parquet(f, columns=["date"]).date.max()
                        for f in __import__("glob").glob(os.path.join(folder, "yf_*.parquet")))
             if last.date() != today:
-                raise SystemExit("Yahoo does not have today's prices for most stocks yet: run it again later")
+                raise SystemExit("J-Quants does not have today's prices yet: run it again later")
         P = load_panel(folder, folder)
         msgs = chunks(compose(P, a.budget))
     if a.dry_run:

@@ -1,13 +1,13 @@
 name: 割安株ルールの売買をDiscordに通知
 
-# Every day of the month's first week at 20:40 JST (11:40 UTC), when Yahoo has the day's prices. The script sends only on the
+# Every day of the month's first week at 18:10 JST (09:10 UTC), when J-Quants has the day's prices. The script sends only on the
 # month's first trading session and does nothing on the other days.
 # Run it by hand from the Actions tab ("Run workflow") to send the current picks now.
 # Secrets (Settings > Secrets and variables > Actions): JQUANTS_API_KEY, DISCORD_WEBHOOK_URL.
 # Optional variable: BUDGET (yen), to show the shares to buy.
 on:
   schedule:
-    - cron: "40 11 1-8 * *"
+    - cron: "10 9 1-8 * *"
   workflow_dispatch:
     inputs:
       force:
