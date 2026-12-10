@@ -31,12 +31,9 @@ def wide(df, col):
     return df.pivot(index="date", columns="code", values=col)
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--yf", default="/home/user/yf_data")
-    ap.add_argument("--jq", default="/home/user/jq_data")
-    a = ap.parse_args(argv)
-    y = pd.concat(pd.read_parquet(f) for f in sorted(glob.glob(os.path.join(a.yf, "yf_*.parquet"))))
+def load_panel(yf_dir, jq_dir):
+    """Prices (wide, by date x code), the liquidity universe and the value score. Returns a dict."""
+    y = pd.concat(pd.read_parquet(f) for f in sorted(glob.glob(os.path.join(yf_dir, "yf_*.parquet"))))
     y = y.drop_duplicates(["date", "code"])
     C, AC, O, V, SP = (wide(y, k) for k in ("Close", "AdjClose", "Open", "Volume", "Splits"))
     idx, codes = C.index, list(C.columns)
@@ -45,7 +42,7 @@ def main(argv=None):
     raw = C * F
     uni = (raw >= 100) & ((C * V).rolling(20).mean() >= 1e8) & O.shift(-1).notna()
 
-    f = pd.read_parquet(os.path.join(a.jq, "fin_summary.parquet"))
+    f = pd.read_parquet(os.path.join(jq_dir, "fin_summary.parquet"))
     f["Code"] = f["Code"].astype(str)
     f = f[f["Code"].isin(set(codes))]
     for c in ("FEPS", "FDivAnn", "Eq", "ShOutFY", "TrShFY"):
@@ -70,11 +67,22 @@ def main(argv=None):
     cnt = sum(r.notna().astype(int) for r in ranks)
     score = sum(r.fillna(0) for r in ranks) / cnt.where(cnt >= 2)
 
-    master = pd.read_parquet(os.path.join(a.jq, "master.parquet")).drop_duplicates("Code", keep="last")
+    master = pd.read_parquet(os.path.join(jq_dir, "master.parquet")).drop_duplicates("Code", keep="last")
     big = pd.Series({c: c in set(master[master.ScaleCat.isin(["TOPIX Core30", "TOPIX Large70", "TOPIX Mid400"])]
                                  .Code.astype(str)) for c in codes})
     names = dict(zip(master.Code.astype(str), master.CoName))
 
+    return dict(C=C, AC=AC, O=O, V=V, F=F, raw=raw, uni=uni, f=f, fy=fy, asof=asof, ep=ep, bp=bp, dy=dy,
+                score=score, big=big, names=names, idx=idx, codes=codes, master=master)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--yf", default="/home/user/yf_data")
+    ap.add_argument("--jq", default="/home/user/jq_data")
+    a = ap.parse_args(argv)
+    P_ = load_panel(a.yf, a.jq)
+    C, AC, O, uni, score, big, names, idx = (P_[k] for k in ("C", "AC", "O", "uni", "score", "big", "names", "idx"))
     adj = AC / C                                                   # dividend adjustment factor
     first = [i for i in range(1, len(idx) - 21) if idx[i].month != idx[i - 1].month and idx[i] >= pd.Timestamp("2017-01-01")]
     rows, picks = [], []
