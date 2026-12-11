@@ -58,7 +58,23 @@ def first_session_today(today):
     return bool(days) and days[0] == today
 
 
-def fetch(folder, today, months=14):
+HISTORY = os.path.join(HERE, "history.json")
+TOPIX_ETF = "13060"
+
+
+def load_history():
+    if os.path.exists(HISTORY):
+        return json.load(open(HISTORY, encoding="utf-8"))
+    return {"trades": []}
+
+
+def save_history(h):
+    with open(HISTORY, "w", encoding="utf-8") as fh:
+        json.dump(h, fh, ensure_ascii=False, indent=1)
+        fh.write("\n")
+
+
+def fetch(folder, today, months=14, since=None):
     m = pd.DataFrame(get("/equities/master"))
     m = m[m["Mkt"].isin(LISTED) & (m["S17"] != "99")]
     m.to_parquet(os.path.join(folder, "master.parquet"), index=False)
@@ -73,9 +89,12 @@ def fetch(folder, today, months=14):
     f = pd.DataFrame(rows)
     f.to_parquet(os.path.join(folder, "fin_summary.parquet"), index=False)
     log("statements: %d" % len(f))
-    codes = set(m["Code"].astype(str))
+    codes = set(m["Code"].astype(str)) | {TOPIX_ETF}
     parts = []
-    for d in sessions(today - dt.timedelta(days=760), today):
+    start = today - dt.timedelta(days=760)
+    if since and since - dt.timedelta(days=7) < start:
+        start = since - dt.timedelta(days=7)
+    for d in sessions(start, today):
         r = get("/equities/bars/daily", date=d.strftime("%Y%m%d"))
         if r:
             parts.append(pd.DataFrame(r))
@@ -98,7 +117,49 @@ def yen(x):
     return "{:,.0f}円".format(x)
 
 
-def compose(P, budget):
+def track_record(P, trades, budget):
+    """What following every notification would have made: buy each list at the open after its decision day,
+    sell at the open after the next decision day (or value at the latest close). Equal amounts; split-adjusted
+    prices; no dividends, fees or taxes."""
+    idx, O, C = P["idx"], P["O"], P["C"]
+    rows = []
+    for i, tr in enumerate(trades):
+        d = pd.Timestamp(tr["decided"])
+        b = idx.searchsorted(d, side="right")              # the session after the decision
+        if b >= len(idx):
+            continue
+        nxt = trades[i + 1] if i + 1 < len(trades) else None
+        e = idx.searchsorted(pd.Timestamp(nxt["decided"]), side="right") if nxt else None
+        open_end = e is not None and e < len(idx)
+
+        def ret(cols):
+            cols = [c for c in cols if c in O.columns]
+            start = O.iloc[b][cols]
+            end = O.iloc[e][cols] if open_end else C.iloc[-1][cols]
+            end = end.fillna(C.iloc[:(e if open_end else len(idx))][cols].ffill().iloc[-1])
+            return float((end / start - 1).mean())
+        r = ret(tr["picks"])
+        m = ret([TOPIX_ETF]) if TOPIX_ETF in O.columns else float("nan")
+        rows.append((idx[b].date(), (idx[e].date() if open_end else None), r, m))
+    if not rows:
+        return None
+    lines = ["📈 **通知どおりに売買した場合の実績**（%s の寄り付きから）" % rows[0][0]]
+    tot, tm = 1.0, 1.0
+    for s0, s1, r, m in rows:
+        tot *= 1 + r
+        tm *= 1 + m
+        lines.append("%s〜%s　%+.1f%%（TOPIX %+.1f%%）%s" % (
+            s0.strftime("%Y/%m/%d"), s1.strftime("%m/%d") if s1 else "今日", 100 * r, 100 * m,
+            "" if s1 else "　保有中"))
+    lines.append("**累計 %+.1f%%**（同じ期間のTOPIX %+.1f%%、差 %+.1f%%）" % (
+        100 * (tot - 1), 100 * (tm - 1), 100 * (tot - tm)))
+    if budget:
+        lines.append("予算%sなら %s（{:+,.0f}円）".format(budget * (tot - 1)) % (yen(budget), yen(budget * tot)))
+    lines.append("※株価の値上がりだけ。配当・手数料・税金は含みません。")
+    return "\n".join(lines)
+
+
+def compose(P, budget, trades=()):
     idx, C, AC = P["idx"], P["C"], P["AC"]
     t = len(idx) - 1
     firsts = [i for i in range(1, len(idx)) if idx[i].month != idx[i - 1].month]
@@ -108,7 +169,7 @@ def compose(P, budget):
     if len(now) < 20:
         raise SystemExit("only %d stocks could be picked on %s: the downloaded data looks incomplete" % (
             len(now), idx[t].date()))
-    before = pick(P, t_prev) if t_prev is not None else []
+    before = list(trades[-1]["picks"]) if trades else (pick(P, t_prev) if t_prev is not None else [])
     names, master = P["names"], P["master"]
     sec = dict(zip(master.Code.astype(str), master.S17Nm))
     buy = [c for c in now if c not in before]
@@ -176,7 +237,7 @@ def compose(P, budget):
             yen(budget), yen(-budget * np.quantile(port, 0.05)), yen(-budget * worst))
     risk += "※勝ち負けの予想ではなく、損の大きさの目安です。耐えられる金額だけ投資してください。"
     parts.append(risk)
-    return parts
+    return parts, now
 
 
 def chunks(parts, limit=1900):
@@ -226,18 +287,31 @@ def main(argv=None):
         folder = a.data or a.keep or tmp
         if a.keep:
             os.makedirs(a.keep, exist_ok=True)
+        hist = load_history()
+        since = dt.date.fromisoformat(hist["trades"][0]["decided"]) if hist["trades"] else None
         if not a.data:
-            fetch(folder, today)
+            fetch(folder, today, since=since)
         if not a.force:
             last = max(pd.read_parquet(f, columns=["date"]).date.max()
                        for f in __import__("glob").glob(os.path.join(folder, "yf_*.parquet")))
             if last.date() != today:
                 raise SystemExit("J-Quants does not have today's prices yet: run it again later")
         P = load_panel(folder, folder)
-        msgs = chunks(compose(P, a.budget))
+        trades = hist["trades"]
+        decided = P["idx"][-1].date().isoformat()
+        past = [tr for tr in trades if tr["decided"] < decided]
+        parts, now = compose(P, a.budget, past)
+        if not a.force or not trades:                         # a scheduled run, or the very first one
+            trades = past + [{"decided": decided, "picks": now}]
+        record = track_record(P, trades, a.budget)
+        msgs = chunks(parts + ([record] if record else []))
     if a.dry_run:
         print("\n----\n".join(msgs))
         return
+    if trades != hist["trades"]:
+        hist["trades"] = trades
+        save_history(hist)
+        log("history: %d notification(s) recorded" % len(trades))
     for m in msgs:
         post(url, m)
         time.sleep(1)
