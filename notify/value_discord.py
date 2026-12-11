@@ -167,7 +167,7 @@ def compose(P, budget):
             if len(r) and r.mean() < worst:
                 worst, worst_name = r.mean(), name
     risk = "⚠️ **次の1か月のリスク**（30銘柄の過去2年の値動きから1万通り）\n"
-    risk += "真ん中 %+.1f%%、20回に1回は %+.1f%% 以下、100回に1回は %+.1f%% 以下\n" % (
+    risk += "よくある結果（1万通りを成績順に並べた真ん中）%+.1f%%\n悪いほう: 20回に1回は %+.1f%% 以下、100回に1回は %+.1f%% 以下\n" % (
         100 * np.median(port), 100 * np.quantile(port, 0.05), 100 * np.quantile(port, 0.01))
     if worst_name:
         risk += "過去の暴落の再現で最悪 %+.1f%%（%s）\n" % (100 * worst, worst_name)
