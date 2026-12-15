@@ -61,3 +61,39 @@ URL を知っている人は誰でもそのチャンネルに書き込めるの�
 - J-Quants のデータは実行中の一時フォルダにだけ置き、リポジトリには保存しません。
 - 手元で試すとき: `python3 notify/value_discord.py --force --dry-run --budget 3000000`
   （`--dry-run` は Discord に送らず画面に表示します）
+
+## iPhone のショートカットから送る
+
+ボタン1つで「Run workflow」と同じことをします（今の30銘柄・リスク・実績が10〜15分後に Discord に届きます）。
+
+### 1. GitHub でトークンを作る（最初の1回だけ）
+
+1. ブラウザで github.com を開き、右上のアイコン → **Settings** → 一番下の **Developer settings**
+2. **Personal access tokens → Fine-grained tokens → Generate new token**
+3. Token name: `shortcut`、Expiration: 好きな期限（期限が来たら作り直す）
+4. Repository access: **Only select repositories** → `DayTraderSkill-Insta`
+5. Permissions → Repository permissions → **Actions: Read and write**（ほかは変えない）
+6. **Generate token** を押して、表示された `github_pat_...` をコピー（この画面でしか見られません）
+
+このトークンはショートカットの中にだけ貼ってください。チャットやリポジトリには書かないこと。
+
+### 2. ショートカットを作る
+
+ショートカット App →「＋」で新規作成し、次のアクションを順に追加します。
+
+1. **URL**
+   `https://api.github.com/repos/cgvhfcm445781/DayTraderSkill-Insta/actions/workflows/value-notify.yml/dispatches`
+2. **URLの内容を取得**（「表示を増やす」を開く）
+   - 方法: **POST**
+   - ヘッダ（「新規ヘッダを追加」で3つ）
+     - `Authorization` : `Bearer github_pat_...`（Bearer と半角スペースのあとにトークン）
+     - `Accept` : `application/vnd.github+json`
+     - `X-GitHub-Api-Version` : `2022-11-28`
+   - 本文を要求: **JSON** →「新規フィールドを追加」→ テキスト: キー `ref`、値 `main`
+3. **通知を表示**: `送信しました。10〜15分でDiscordに届きます`
+
+名前を「株の通知」などにすると、「Hey Siri、株の通知」でも動きます。
+
+うまくいかないとき: 2 の後に「クイックルック」を入れると GitHub の返事が見られます。
+何も表示されなければ成功（GitHub は成功すると空の返事を返します）。`Bad credentials` はトークンの貼り間違いか期限切れ、
+`Resource not accessible` は手順1-5の Actions の権限が足りません。
